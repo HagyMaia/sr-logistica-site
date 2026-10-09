@@ -41,8 +41,13 @@ input, select, textarea { background: var(--white); border: 1px solid var(--line
 input::placeholder, textarea::placeholder { color: #9ba5a6; }
 input:focus, select:focus, textarea:focus { border-color: var(--green); box-shadow: 0 0 0 3px rgba(38,130,105,.12); outline: 0; }
 textarea { min-height: 125px; resize: vertical; }
-.password-wrapper { position: relative; }.password-wrapper input { padding-right: 42px; }
-.toggle-password { background: none; border: 0; color: var(--ink-soft); padding: 10px; position: absolute; right: 3px; top: 2px; }
+.password-wrapper { position: relative; display: block; width: 100%; }
+.password-wrapper input { padding-right: 44px; }
+.toggle-password { background: none; border: 0; color: var(--ink-soft); padding: 8px 12px; position: absolute; right: 4px; top: 50%; transform: translateY(-50%); cursor: pointer; z-index: 2; font-size: 14px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; transition: color .2s, background-color .2s; }
+.toggle-password:hover { color: var(--ink); background-color: rgba(0,0,0,.04); }
+.toggle-password:focus { outline: 2px solid var(--green); outline-offset: 1px; }
+.modal-close-btn { background: none; border: 0; color: var(--ink-soft); cursor: pointer; font-size: 18px; padding: 8px; position: absolute; right: 16px; top: 16px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; transition: color .2s, background-color .2s; }
+.modal-close-btn:hover { color: var(--ink); background-color: rgba(0,0,0,.05); }
 .form-actions { align-items: center; display: flex; flex-direction: column; gap: 16px; margin-top: 24px; }
 .btn { align-items: center; border: 0; border-radius: 8px; display: inline-flex; font-size: 12px; font-weight: 800; gap: 9px; justify-content: center; min-height: 43px; padding: 0 18px; transition: transform .2s, background .2s, box-shadow .2s; }
 .btn:hover { transform: translateY(-1px); }.btn-primary { background: var(--amber); box-shadow: 0 7px 16px rgba(229,168,59,.18); color: var(--navy); width: 100%; }.btn-primary:hover { background: #f0b64b; }.btn-secondary { background: var(--white); border: 1px solid var(--line); color: var(--ink); }.btn-secondary:hover { border-color: var(--green); color: var(--green); }

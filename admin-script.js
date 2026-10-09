@@ -55,17 +55,7 @@ let currentReportStatus = "COMPLETED";
 let customReportStart = "";
 let customReportEnd = "";
 
-// Monitor de mudança de autenticação em tempo real
-if (supabaseClient && supabaseClient.auth) {
-  supabaseClient.auth.onAuthStateChange((event, session) => {
-    if (session) {
-      updateAdminUserUI(session.user);
-      showDashboard();
-    } else if (event === "SIGNED_OUT") {
-      showLogin();
-    }
-  });
-}
+// O monitor de sessão em tempo real é configurado em setupAuthStateListener() na inicialização
 
 // Sincronização em tempo real via Supabase Realtime
 function setupRealtimeSubscriptions() {
@@ -107,10 +97,13 @@ function setupRealtimeSubscriptions() {
   }
 }
 
-// Inicialização ao carregar o DOM
-document.addEventListener("DOMContentLoaded", () => {
+// Inicialização unificada e segura do painel administrativo
+function initAdmin() {
   setupNavigation();
+  setupPasswordToggles();
   setupLoginForm();
+  setupForgotPasswordModal();
+  setupResetPasswordModal();
   setupSecurityForm();
   setupPostsForm();
   setupDriverModal();
@@ -124,8 +117,15 @@ document.addEventListener("DOMContentLoaded", () => {
   setupAlterationSimModal();
   setupAlterationRejectModal();
   setupRealtimeSubscriptions();
+  setupAuthStateListener();
   checkSession();
-});
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initAdmin);
+} else {
+  initAdmin();
+}
 
 // --- GESTÃO E INSPEÇÃO DE FOTOS DE PERFIL (AVATARES) ---
 let currentPhotoInspection = {
@@ -382,12 +382,70 @@ function setupPhotoModal() {
   }
 }
 
-// --- AUTENTICAÇÃO ---
+// --- AUTENTICAÇÃO E CONTROLE DE ACESSO ---
+let isResetPasswordMode = false;
+
+// Validação de privilégios de administrador
+async function checkUserIsAdmin(user) {
+  if (!user || !user.id || !supabaseClient) return false;
+  try {
+    const { data, error } = await supabaseClient
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
+      .maybeSingle();
+
+    if (error) {
+      console.warn("[Admin Auth] Consulta à tabela profiles falhou:", error.message);
+      if (user.user_metadata && user.user_metadata.role === "admin") return true;
+      return false;
+    }
+
+    if (data && data.role === "admin") {
+      return true;
+    }
+
+    if (user.user_metadata && user.user_metadata.role === "admin") {
+      return true;
+    }
+
+    return false;
+  } catch (err) {
+    console.error("[Admin Auth] Erro ao validar papel de administrador:", err);
+    return false;
+  }
+}
+
+// Detecção de token de recuperação na URL (Implicit Hash ou PKCE Code)
+function checkUrlForRecoveryToken() {
+  const hash = window.location.hash || "";
+  const search = window.location.search || "";
+
+  if (
+    hash.includes("type=recovery") ||
+    search.includes("type=recovery") ||
+    (search.includes("code=") && !hash.includes("#overview"))
+  ) {
+    console.log("[Admin Auth] Token de recuperação de senha detectado na URL.");
+    isResetPasswordMode = true;
+    showLogin();
+    openResetPasswordModal();
+    return true;
+  }
+  return false;
+}
+
+// Checagem de sessão ativa com validação de admin
 async function checkSession() {
+  if (checkUrlForRecoveryToken()) {
+    return;
+  }
+
   if (!supabaseClient || !supabaseClient.auth) {
     showLogin();
     return;
   }
+
   try {
     const { data, error } = await supabaseClient.auth.getSession();
     if (error) {
@@ -396,8 +454,19 @@ async function checkSession() {
       return;
     }
     if (data && data.session) {
-      updateAdminUserUI(data.session.user);
-      showDashboard();
+      if (isResetPasswordMode) return;
+      const isAdmin = await checkUserIsAdmin(data.session.user);
+      if (isAdmin) {
+        updateAdminUserUI(data.session.user);
+        showDashboard();
+      } else {
+        await supabaseClient.auth.signOut();
+        showLoginFeedback(
+          "Acesso negado: esta conta não possui permissão de administrador.",
+          "error",
+        );
+        showLogin();
+      }
     } else {
       showLogin();
     }
@@ -405,6 +474,40 @@ async function checkSession() {
     console.warn("Exceção na checagem de sessão:", err);
     showLogin();
   }
+}
+
+// Ouvinte de eventos de autenticação do Supabase
+function setupAuthStateListener() {
+  if (!supabaseClient || !supabaseClient.auth) return;
+
+  supabaseClient.auth.onAuthStateChange(async (event, session) => {
+    console.log("[Admin Auth] Evento de auth:", event);
+
+    if (event === "PASSWORD_RECOVERY") {
+      isResetPasswordMode = true;
+      showLogin();
+      openResetPasswordModal();
+      return;
+    }
+
+    if (session) {
+      if (isResetPasswordMode) return;
+      const isAdmin = await checkUserIsAdmin(session.user);
+      if (isAdmin) {
+        updateAdminUserUI(session.user);
+        showDashboard();
+      } else {
+        await supabaseClient.auth.signOut();
+        showLoginFeedback(
+          "Acesso restrito: esta conta não possui privilégios de administrador.",
+          "error",
+        );
+        showLogin();
+      }
+    } else if (event === "SIGNED_OUT") {
+      showLogin();
+    }
+  });
 }
 
 function updateAdminUserUI(user) {
@@ -442,65 +545,129 @@ function showDashboard() {
   }
 }
 
-function setupLoginForm() {
-  const loginForm = document.getElementById("login-form");
+// Feedback visual padronizado no login
+function showLoginFeedback(msg, type = "error") {
   const feedback = document.getElementById("login-feedback");
-  const togglePass = document.getElementById("togglePassword");
-  const passInput = document.getElementById("admin-password");
-  const forgotPass = document.getElementById("forgot-password");
+  if (!feedback) return;
+  if (!msg) {
+    feedback.textContent = "";
+    feedback.className = "feedback-msg";
+    return;
+  }
+  feedback.textContent = msg;
+  feedback.className = `feedback-msg ${type}`;
+}
 
-  if (togglePass && passInput) {
-    togglePass.addEventListener("click", () => {
-      const isPass = passInput.getAttribute("type") === "password";
-      passInput.setAttribute("type", isPass ? "text" : "password");
-      togglePass.innerHTML =
-        '<i class="fas fa-' + (isPass ? "eye-slash" : "eye") + '"></i>';
+// Configuração genérica e acessível de alternância de visualização de senha
+function setupPasswordToggle(btnId, inputId) {
+  const btn = document.getElementById(btnId);
+  const input = document.getElementById(inputId);
+  if (!btn || !input) return;
+
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    const isPassword = input.type === "password";
+    input.type = isPassword ? "text" : "password";
+    const icon = btn.querySelector("i");
+    if (icon) {
+      icon.className = isPassword ? "fas fa-eye-slash" : "fas fa-eye";
+    }
+    btn.setAttribute(
+      "aria-label",
+      isPassword ? "Ocultar senha" : "Mostrar senha",
+    );
+  });
+}
+
+function setupPasswordToggles() {
+  // Login principal
+  setupPasswordToggle("togglePassword", "admin-password");
+  // Aba de segurança do painel
+  setupPasswordToggle("toggleNewPassword", "new-password");
+  setupPasswordToggle("toggleConfirmPassword", "confirm-password");
+  // Modal de redefinição de senha
+  setupPasswordToggle("toggleResetPassword", "reset-new-password");
+  setupPasswordToggle("toggleResetConfirmPassword", "reset-confirm-password");
+}
+
+// --- FLUXO DE RECUPERAÇÃO DE SENHA ---
+function openForgotPasswordModal() {
+  const modal = document.getElementById("forgot-password-modal");
+  const adminUserInput = document.getElementById("admin-user");
+  const forgotEmailInput = document.getElementById("forgot-email");
+  const feedback = document.getElementById("forgot-password-feedback");
+
+  if (feedback) {
+    feedback.textContent = "";
+    feedback.className = "feedback-msg";
+  }
+
+  if (forgotEmailInput && adminUserInput && adminUserInput.value) {
+    forgotEmailInput.value = adminUserInput.value.trim();
+  }
+
+  if (modal) {
+    modal.classList.remove("hidden");
+    if (forgotEmailInput) {
+      setTimeout(() => forgotEmailInput.focus(), 150);
+    }
+  }
+}
+
+function closeForgotPasswordModal() {
+  const modal = document.getElementById("forgot-password-modal");
+  if (modal) {
+    modal.classList.add("hidden");
+  }
+}
+
+function setupForgotPasswordModal() {
+  const forgotLink = document.getElementById("forgot-password");
+  const modal = document.getElementById("forgot-password-modal");
+  const closeBtn = document.getElementById("close-forgot-modal");
+  const cancelBtn = document.getElementById("btn-cancel-forgot");
+  const form = document.getElementById("forgot-password-form");
+  const feedback = document.getElementById("forgot-password-feedback");
+  const emailInput = document.getElementById("forgot-email");
+
+  if (forgotLink) {
+    forgotLink.addEventListener("click", (e) => {
+      e.preventDefault();
+      openForgotPasswordModal();
     });
   }
 
-  if (forgotPass) {
-    forgotPass.addEventListener("click", async (e) => {
+  if (closeBtn) {
+    closeBtn.addEventListener("click", closeForgotPasswordModal);
+  }
+  if (cancelBtn) {
+    cancelBtn.addEventListener("click", closeForgotPasswordModal);
+  }
+
+  if (modal) {
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) closeForgotPasswordModal();
+    });
+  }
+
+  if (form) {
+    form.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const emailInput = document.getElementById("admin-user");
-      let email = emailInput ? emailInput.value.trim() : "";
+      const email = emailInput ? emailInput.value.trim().toLowerCase() : "";
+      const submitBtn = document.getElementById("btn-submit-forgot");
+
       if (!email) {
-        email = prompt("Digite seu e-mail corporativo para redefinir a senha:");
-        if (!email) return;
-      }
-      try {
         if (feedback) {
-          feedback.textContent = "Enviando e-mail de redefinição...";
-          feedback.className = "feedback-msg info";
-        }
-        if (!supabaseClient || !supabaseClient.auth) {
-          throw new Error("Cliente de autenticação não inicializado.");
-        }
-        const { error } = await supabaseClient.auth.resetPasswordForEmail(email);
-        if (error) throw error;
-        if (feedback) {
-          feedback.textContent = "Link de redefinição enviado para " + email + ". Verifique sua caixa de entrada.";
-          feedback.className = "feedback-msg success";
-        }
-      } catch (err) {
-        if (feedback) {
-          feedback.textContent = "Erro ao solicitar redefinição: " + (err.message || "Tente novamente.");
+          feedback.textContent = "Por favor, digite seu e-mail corporativo.";
           feedback.className = "feedback-msg error";
         }
+        return;
       }
-    });
-  }
 
-  if (loginForm) {
-    loginForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const emailInput = document.getElementById("admin-user");
-      const email = emailInput ? emailInput.value.trim() : "";
-      const password = passInput ? passInput.value : "";
-      const submitBtn = loginForm.querySelector('button[type="submit"]');
-
-      if (!email || !password) {
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      if (!emailRegex.test(email)) {
         if (feedback) {
-          feedback.textContent = "Preencha o e-mail e a senha.";
+          feedback.textContent = "Digite um e-mail válido.";
           feedback.className = "feedback-msg error";
         }
         return;
@@ -508,7 +675,8 @@ function setupLoginForm() {
 
       if (!supabaseClient || !supabaseClient.auth) {
         if (feedback) {
-          feedback.textContent = "Erro de conexão com o Supabase. Tente recarregar a página.";
+          feedback.textContent =
+            "Serviço de autenticação indisponível. Recarregue a página.";
           feedback.className = "feedback-msg error";
         }
         return;
@@ -517,37 +685,298 @@ function setupLoginForm() {
       const origBtnHtml = submitBtn ? submitBtn.innerHTML : "";
       if (submitBtn) {
         submitBtn.disabled = true;
-        submitBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Entrando...';
+        submitBtn.innerHTML =
+          '<i class="fas fa-spinner fa-spin"></i> Enviando...';
       }
 
       if (feedback) {
-        feedback.textContent = "Verificando credenciais...";
+        feedback.textContent = "Enviando link de recuperação...";
         feedback.className = "feedback-msg info";
       }
+
+      try {
+        const redirectTo = window.location.origin + window.location.pathname;
+        const { error } = await supabaseClient.auth.resetPasswordForEmail(
+          email,
+          { redirectTo },
+        );
+
+        if (error) throw error;
+
+        if (feedback) {
+          feedback.innerHTML = `<strong>Link enviado com sucesso!</strong><br>Verifique a caixa de entrada de <em>${escapeHtml(email)}</em> e siga as instruções para redefinir sua senha.`;
+          feedback.className = "feedback-msg success";
+        }
+        form.reset();
+        setTimeout(() => {
+          closeForgotPasswordModal();
+          showLoginFeedback(
+            "Link de recuperação enviado para seu e-mail.",
+            "success",
+          );
+        }, 3500);
+      } catch (err) {
+        console.error("[Admin Auth] Erro ao enviar recuperação:", err);
+        if (feedback) {
+          let msg = err.message || "Não foi possível enviar o link.";
+          if (
+            msg.includes("rate limit") ||
+            msg.includes("over_email_send_rate_limit")
+          ) {
+            msg =
+              "Muitas tentativas em pouco tempo. Aguarde alguns minutos antes de tentar novamente.";
+          }
+          feedback.textContent = "Erro: " + msg;
+          feedback.className = "feedback-msg error";
+        }
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.innerHTML = origBtnHtml;
+        }
+      }
+    });
+  }
+}
+
+// --- FLUXO DE REDEFINIÇÃO DE SENHA (TOKEN DE ACESSO) ---
+function openResetPasswordModal() {
+  isResetPasswordMode = true;
+  const modal = document.getElementById("reset-password-modal");
+  const feedback = document.getElementById("reset-password-feedback");
+  if (feedback) {
+    feedback.textContent = "";
+    feedback.className = "feedback-msg";
+  }
+  if (modal) {
+    modal.classList.remove("hidden");
+    const newPassInput = document.getElementById("reset-new-password");
+    if (newPassInput) {
+      setTimeout(() => newPassInput.focus(), 150);
+    }
+  }
+}
+
+function closeResetPasswordModal() {
+  const modal = document.getElementById("reset-password-modal");
+  if (modal) {
+    modal.classList.add("hidden");
+  }
+  isResetPasswordMode = false;
+  if (
+    window.location.hash.includes("access_token") ||
+    window.location.hash.includes("type=recovery")
+  ) {
+    window.history.replaceState(null, "", window.location.pathname);
+  }
+}
+
+function setupResetPasswordModal() {
+  const modal = document.getElementById("reset-password-modal");
+  const closeBtn = document.getElementById("close-reset-modal");
+  const cancelBtn = document.getElementById("btn-cancel-reset");
+  const form = document.getElementById("reset-password-form");
+  const feedback = document.getElementById("reset-password-feedback");
+  const newPassInput = document.getElementById("reset-new-password");
+  const confirmPassInput = document.getElementById("reset-confirm-password");
+
+  if (closeBtn) {
+    closeBtn.addEventListener("click", closeResetPasswordModal);
+  }
+  if (cancelBtn) {
+    cancelBtn.addEventListener("click", closeResetPasswordModal);
+  }
+
+  if (modal) {
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) closeResetPasswordModal();
+    });
+  }
+
+  if (form) {
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const newPassword = newPassInput ? newPassInput.value : "";
+      const confirmPassword = confirmPassInput ? confirmPassInput.value : "";
+      const submitBtn = document.getElementById("btn-submit-reset");
+
+      if (!newPassword || !confirmPassword) {
+        if (feedback) {
+          feedback.textContent = "Preencha a nova senha e a confirmação.";
+          feedback.className = "feedback-msg error";
+        }
+        return;
+      }
+
+      if (newPassword.length < 6) {
+        if (feedback) {
+          feedback.textContent =
+            "A nova senha deve ter no mínimo 6 caracteres.";
+          feedback.className = "feedback-msg error";
+        }
+        return;
+      }
+
+      if (newPassword !== confirmPassword) {
+        if (feedback) {
+          feedback.textContent =
+            "As senhas não coincidem. Digite-as novamente com atenção.";
+          feedback.className = "feedback-msg error";
+        }
+        return;
+      }
+
+      if (!supabaseClient || !supabaseClient.auth) {
+        if (feedback) {
+          feedback.textContent =
+            "Serviço de autenticação indisponível. Recarregue a página.";
+          feedback.className = "feedback-msg error";
+        }
+        return;
+      }
+
+      const origBtnHtml = submitBtn ? submitBtn.innerHTML : "";
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerHTML =
+          '<i class="fas fa-spinner fa-spin"></i> Atualizando...';
+      }
+
+      if (feedback) {
+        feedback.textContent = "Gravando nova senha com segurança...";
+        feedback.className = "feedback-msg info";
+      }
+
+      try {
+        const { error } = await supabaseClient.auth.updateUser({
+          password: newPassword,
+        });
+
+        if (error) throw error;
+
+        if (feedback) {
+          feedback.textContent =
+            "Senha redefinida com sucesso! Você já pode entrar com suas novas credenciais.";
+          feedback.className = "feedback-msg success";
+        }
+
+        form.reset();
+        window.history.replaceState(null, "", window.location.pathname);
+        isResetPasswordMode = false;
+
+        setTimeout(async () => {
+          closeResetPasswordModal();
+          showLoginFeedback(
+            "Senha redefinida com sucesso! Digite sua nova senha para entrar.",
+            "success",
+          );
+          try {
+            await supabaseClient.auth.signOut();
+          } catch (_) {}
+          showLogin();
+        }, 2000);
+      } catch (err) {
+        console.error("[Admin Auth] Erro ao atualizar senha:", err);
+        if (feedback) {
+          feedback.textContent =
+            "Erro ao atualizar senha: " +
+            (err.message || "Token expirado ou inválido.");
+          feedback.className = "feedback-msg error";
+        }
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.innerHTML = origBtnHtml;
+        }
+      }
+    });
+  }
+}
+
+// --- FORMULÁRIO DE LOGIN ---
+function setupLoginForm() {
+  const loginForm = document.getElementById("login-form");
+  const emailInput = document.getElementById("admin-user");
+  const passInput = document.getElementById("admin-password");
+
+  if (loginForm) {
+    loginForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const email = emailInput ? emailInput.value.trim().toLowerCase() : "";
+      const password = passInput ? passInput.value : "";
+      const submitBtn = loginForm.querySelector('button[type="submit"]');
+
+      if (!email || !password) {
+        showLoginFeedback(
+          "Preencha o e-mail corporativo e a senha.",
+          "error",
+        );
+        return;
+      }
+
+      if (!supabaseClient || !supabaseClient.auth) {
+        showLoginFeedback(
+          "Erro de conexão com o Supabase. Tente recarregar a página.",
+          "error",
+        );
+        return;
+      }
+
+      const origBtnHtml = submitBtn ? submitBtn.innerHTML : "";
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerHTML =
+          '<i class="fas fa-spinner fa-spin"></i> Entrando...';
+      }
+
+      showLoginFeedback("Verificando credenciais...", "info");
 
       try {
         const { data, error } = await supabaseClient.auth.signInWithPassword({
           email: email,
           password: password,
         });
+
         if (error) throw error;
-        if (feedback) {
-          feedback.textContent = "";
-          feedback.className = "feedback-msg";
+
+        if (!data || !data.user) {
+          throw new Error("Usuário não identificado.");
         }
-        if (data && data.session) {
-          updateAdminUserUI(data.session.user);
+
+        // Validação de segurança rigorosa: apenas role admin tem acesso
+        const isAdmin = await checkUserIsAdmin(data.user);
+        if (!isAdmin) {
+          await supabaseClient.auth.signOut();
+          showLoginFeedback(
+            "Acesso restrito. Esta conta não possui privilégios de administrador.",
+            "error",
+          );
+          return;
         }
+
+        showLoginFeedback("", "");
+        updateAdminUserUI(data.user);
         showDashboard();
       } catch (err) {
-        console.error("Erro no login:", err);
-        if (feedback) {
-          const msg = err.message === "Invalid login credentials"
-            ? "E-mail ou senha incorretos."
-            : (err.message || "Credenciais inválidas.");
-          feedback.textContent = msg;
-          feedback.className = "feedback-msg error";
+        console.error("[Admin Auth] Erro no login:", err);
+        let msg = "Credenciais inválidas. Verifique seu e-mail e senha.";
+        if (err.message === "Invalid login credentials") {
+          msg = "E-mail ou senha incorretos.";
+        } else if (
+          err.message &&
+          err.message.toLowerCase().includes("email not confirmed")
+        ) {
+          msg = "E-mail ainda não confirmado. Verifique sua caixa de entrada.";
+        } else if (
+          err.message &&
+          err.message.toLowerCase().includes("too many requests")
+        ) {
+          msg =
+            "Muitas tentativas sem sucesso. Aguarde alguns instantes antes de tentar novamente.";
+        } else if (err.message) {
+          msg = err.message;
         }
+        showLoginFeedback(msg, "error");
       } finally {
         if (submitBtn) {
           submitBtn.disabled = false;
@@ -1556,6 +1985,9 @@ function renderDiffHTML(oldData, newData, tipoAlt) {
       `;
     }
   });
+
+  return rowsHtml || '<div style="color:var(--ink-soft); font-size:11px;">Nenhuma alteração detectada nos campos.</div>';
+}
 
 // Helper de atualização resiliente para o Supabase
 async function updateSupabaseTableResilient(tableName, recordId, payload) {
@@ -4009,6 +4441,7 @@ async function loadPosts() {
 function setupSecurityForm() {
   const form = document.getElementById("password-form");
   const feedback = document.getElementById("password-feedback");
+  const submitBtn = form ? form.querySelector('button[type="submit"]') : null;
 
   if (form) {
     form.addEventListener("submit", async (e) => {
@@ -4019,12 +4452,47 @@ function setupSecurityForm() {
       const newPass = nPass ? nPass.value : "";
       const confirmPass = cPass ? cPass.value : "";
 
-      if (newPass !== confirmPass) {
+      if (!newPass || !confirmPass) {
         if (feedback) {
-          feedback.textContent = "As senhas não coincidem.";
+          feedback.textContent = "Preencha a nova senha e a confirmação.";
           feedback.className = "feedback-msg error";
         }
         return;
+      }
+
+      if (newPass.length < 6) {
+        if (feedback) {
+          feedback.textContent = "A nova senha deve ter no mínimo 6 caracteres.";
+          feedback.className = "feedback-msg error";
+        }
+        return;
+      }
+
+      if (newPass !== confirmPass) {
+        if (feedback) {
+          feedback.textContent = "As senhas não coincidem. Digite-as novamente com atenção.";
+          feedback.className = "feedback-msg error";
+        }
+        return;
+      }
+
+      if (!supabaseClient || !supabaseClient.auth) {
+        if (feedback) {
+          feedback.textContent = "Serviço de autenticação indisponível. Recarregue a página.";
+          feedback.className = "feedback-msg error";
+        }
+        return;
+      }
+
+      const origBtnHtml = submitBtn ? submitBtn.innerHTML : "";
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Atualizando...';
+      }
+
+      if (feedback) {
+        feedback.textContent = "Atualizando senha...";
+        feedback.className = "feedback-msg info";
       }
 
       try {
@@ -4038,9 +4506,15 @@ function setupSecurityForm() {
         }
         form.reset();
       } catch (err) {
+        console.error("[Admin Security] Erro ao alterar senha:", err);
         if (feedback) {
           feedback.textContent = err.message || "Erro ao atualizar senha.";
           feedback.className = "feedback-msg error";
+        }
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.innerHTML = origBtnHtml;
         }
       }
     });

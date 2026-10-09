@@ -334,3 +334,59 @@ BEGIN
 END;
 $$;
 
+-- ------------------------------------------------------------------------------
+-- TABELA: profiles (Perfis de Usuários e Controle de Acesso Administrativo)
+-- ------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.profiles (
+  id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  email text,
+  role text DEFAULT 'user',
+  full_name text,
+  created_at timestamp with time zone DEFAULT timezone('utc'::text, now()) NOT NULL,
+  updated_at timestamp with time zone DEFAULT timezone('utc'::text, now())
+);
+
+CREATE INDEX IF NOT EXISTS idx_profiles_role ON public.profiles(role);
+
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Permitir leitura de profiles autenticados" ON public.profiles;
+CREATE POLICY "Permitir leitura de profiles autenticados" ON public.profiles
+  FOR SELECT USING (auth.role() = 'authenticated');
+
+DROP POLICY IF EXISTS "Permitir leitura pública limitada de profiles" ON public.profiles;
+CREATE POLICY "Permitir leitura pública limitada de profiles" ON public.profiles
+  FOR SELECT USING (true);
+
+DROP POLICY IF EXISTS "Permitir atualizacao do proprio perfil" ON public.profiles;
+CREATE POLICY "Permitir atualizacao do proprio perfil" ON public.profiles
+  FOR UPDATE USING (auth.uid() = id);
+
+-- Trigger para sincronização automática ao criar usuário no Supabase Auth
+CREATE OR REPLACE FUNCTION public.handle_new_user()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+BEGIN
+  INSERT INTO public.profiles (id, email, role, full_name)
+  VALUES (
+    new.id,
+    new.email,
+    COALESCE(new.raw_user_meta_data->>'role', 'user'),
+    COALESCE(new.raw_user_meta_data->>'full_name', '')
+  )
+  ON CONFLICT (id) DO UPDATE
+  SET
+    email = EXCLUDED.email,
+    updated_at = timezone('utc'::text, now());
+  RETURN new;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
+CREATE TRIGGER on_auth_user_created
+  AFTER INSERT ON auth.users
+  FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
+
+

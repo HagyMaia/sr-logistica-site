@@ -729,12 +729,22 @@
                         <form id="password-form" class="password-form">
                             <div class="form-group">
                                 <label for="new-password">Nova senha</label>
-                                <input type="password" id="new-password" minlength="6" required placeholder="Digite a nova senha">
+                                <div class="password-wrapper">
+                                    <input type="password" id="new-password" minlength="6" required placeholder="Digite a nova senha">
+                                    <button type="button" class="toggle-password" id="toggleNewPassword" aria-label="Mostrar nova senha">
+                                        <i class="fas fa-eye" aria-hidden="true"></i>
+                                    </button>
+                                </div>
                             </div>
 
                             <div class="form-group">
                                 <label for="confirm-password">Confirmar nova senha</label>
-                                <input type="password" id="confirm-password" minlength="6" required placeholder="Repita a nova senha">
+                                <div class="password-wrapper">
+                                    <input type="password" id="confirm-password" minlength="6" required placeholder="Repita a nova senha">
+                                    <button type="button" class="toggle-password" id="toggleConfirmPassword" aria-label="Mostrar confirmação de senha">
+                                        <i class="fas fa-eye" aria-hidden="true"></i>
+                                    </button>
+                                </div>
                             </div>
 
                             <button type="submit" class="btn btn-primary">
@@ -751,7 +761,7 @@
     <!-- Modal de Cadastro / Simulação do App Passageiro -->
     <div id="passenger-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="passenger-modal-title">
         <div class="modal-card">
-            <button id="close-passenger-modal" class="toggle-password" style="position:absolute; right:16px; top:16px; font-size:18px; cursor:pointer;" aria-label="Fechar modal">
+            <button id="close-passenger-modal" class="modal-close-btn" aria-label="Fechar modal">
                 <i class="fas fa-xmark"></i>
             </button>
             <div class="eyebrow" style="margin-bottom:6px;">
@@ -843,7 +853,7 @@
     <!-- Modal de Detalhes Completos da Corrida -->
     <div id="ride-detail-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="ride-detail-modal-title">
         <div class="modal-card" style="max-width:720px; max-height:90vh; overflow-y:auto;">
-            <button id="close-ride-detail-modal" class="toggle-password" style="position:absolute; right:16px; top:16px; font-size:18px; cursor:pointer;" aria-label="Fechar modal">
+            <button id="close-ride-detail-modal" class="modal-close-btn" aria-label="Fechar modal">
                 <i class="fas fa-xmark"></i>
             </button>
             <div class="eyebrow" style="margin-bottom:4px;">
@@ -875,7 +885,7 @@
     <!-- Modal de Cadastro / Edição de Motorista -->
     <div id="driver-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="driver-modal-title">
         <div class="modal-card" style="max-width:620px;">
-            <button id="close-driver-modal" class="toggle-password" style="position:absolute; right:16px; top:16px; font-size:18px; cursor:pointer;" aria-label="Fechar modal">
+            <button id="close-driver-modal" class="modal-close-btn" aria-label="Fechar modal">
                 <i class="fas fa-xmark"></i>
             </button>
             <div class="eyebrow" style="margin-bottom:6px;">
@@ -993,7 +1003,7 @@
     <!-- Modal de Cadastro / Edição de Empresa Conveniada -->
     <div id="company-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="company-modal-title">
         <div class="modal-card" style="max-width:620px;">
-            <button id="close-company-modal" class="toggle-password" style="position:absolute; right:16px; top:16px; font-size:18px; cursor:pointer;" aria-label="Fechar modal">
+            <button id="close-company-modal" class="modal-close-btn" aria-label="Fechar modal">
                 <i class="fas fa-xmark"></i>
             </button>
             <div class="eyebrow" style="margin-bottom:6px;">
@@ -1077,7 +1087,7 @@
     <!-- Modal de Visualização & Homologação de Foto de Perfil (NOVO) -->
     <div id="photo-preview-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="photo-preview-title">
         <div class="modal-card" style="max-width:460px; text-align:center;">
-            <button id="close-photo-modal" class="toggle-password" style="position:absolute; right:16px; top:16px; font-size:18px; cursor:pointer;" aria-label="Fechar modal">
+            <button id="close-photo-modal" class="modal-close-btn" aria-label="Fechar modal">
                 <i class="fas fa-xmark"></i>
             </button>
             <div class="eyebrow" style="margin-bottom:6px;">
@@ -1114,7 +1124,7 @@
     <!-- Modal de Simulação de Solicitação de Alteração (App do Passageiro / Motorista) -->
     <div id="alteration-sim-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="alteration-sim-title">
         <div class="modal-card" style="max-width:620px;">
-            <button id="close-alteration-sim-modal" class="toggle-password" style="position:absolute; right:16px; top:16px; font-size:18px; cursor:pointer;" aria-label="Fechar modal">
+            <button id="close-alteration-sim-modal" class="modal-close-btn" aria-label="Fechar modal">
                 <i class="fas fa-xmark"></i>
             </button>
             <div class="eyebrow" style="margin-bottom:6px;">
@@ -1179,7 +1189,7 @@
     <!-- Modal de Motivo da Rejeição da Alteração -->
     <div id="alteration-reject-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="alt-reject-title">
         <div class="modal-card" style="max-width:480px;">
-            <button id="close-alt-reject-modal" class="toggle-password" style="position:absolute; right:16px; top:16px; font-size:18px; cursor:pointer;" aria-label="Fechar modal">
+            <button id="close-alt-reject-modal" class="modal-close-btn" aria-label="Fechar modal">
                 <i class="fas fa-xmark"></i>
             </button>
             <div class="eyebrow" style="margin-bottom:6px; color:var(--red);">
@@ -1204,6 +1214,87 @@
                     </button>
                 </div>
                 <div id="alt-reject-feedback" class="feedback-msg" aria-live="polite"></div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Modal de Solicitação de Recuperação de Senha -->
+    <div id="forgot-password-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="forgot-password-title">
+        <div class="modal-card" style="max-width:440px;">
+            <button id="close-forgot-modal" class="modal-close-btn" aria-label="Fechar modal">
+                <i class="fas fa-xmark"></i>
+            </button>
+            <div class="eyebrow" style="margin-bottom:6px;">
+                <i class="fas fa-key"></i> Recuperação de Acesso
+            </div>
+            <h2 id="forgot-password-title" style="margin:0 0 6px; font-size:20px; letter-spacing:-.04em;">Redefinir Senha</h2>
+            <p style="color:#5f6d73; font-size:12px; margin:0 0 16px;">
+                Informe seu e-mail cadastrado. Enviaremos as instruções com link seguro para você redefinir sua senha de acesso.
+            </p>
+
+            <form id="forgot-password-form" novalidate>
+                <div class="form-group">
+                    <label for="forgot-email">E-mail corporativo *</label>
+                    <input type="email" id="forgot-email" required placeholder="nome@srlogistica.com.br">
+                </div>
+
+                <div class="form-actions" style="margin-top:20px; display:flex; gap:10px; justify-content:flex-end;">
+                    <button type="button" class="btn btn-secondary" id="btn-cancel-forgot" style="width:auto;">
+                        Cancelar
+                    </button>
+                    <button type="submit" class="btn btn-primary" id="btn-submit-forgot" style="width:auto;">
+                        <i class="fas fa-paper-plane"></i> Enviar Link
+                    </button>
+                </div>
+                <div id="forgot-password-feedback" class="feedback-msg" aria-live="polite"></div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Modal de Redefinição de Senha (Nova Senha via Token) -->
+    <div id="reset-password-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="reset-password-title">
+        <div class="modal-card" style="max-width:440px;">
+            <button id="close-reset-modal" class="modal-close-btn" aria-label="Fechar modal">
+                <i class="fas fa-xmark"></i>
+            </button>
+            <div class="eyebrow" style="margin-bottom:6px; color:var(--green);">
+                <i class="fas fa-shield-halved"></i> Criar Nova Senha
+            </div>
+            <h2 id="reset-password-title" style="margin:0 0 6px; font-size:20px; letter-spacing:-.04em;">Nova Senha de Acesso</h2>
+            <p style="color:#5f6d73; font-size:12px; margin:0 0 16px;">
+                Crie uma nova senha segura para sua conta de administrador (mínimo de 6 caracteres).
+            </p>
+
+            <form id="reset-password-form" novalidate>
+                <div class="form-group">
+                    <label for="reset-new-password">Nova Senha *</label>
+                    <div class="password-wrapper">
+                        <input type="password" id="reset-new-password" minlength="6" required placeholder="Digite a nova senha">
+                        <button type="button" class="toggle-password" id="toggleResetPassword" aria-label="Mostrar nova senha">
+                            <i class="fas fa-eye" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label for="reset-confirm-password">Confirmar Nova Senha *</label>
+                    <div class="password-wrapper">
+                        <input type="password" id="reset-confirm-password" minlength="6" required placeholder="Confirme a nova senha">
+                        <button type="button" class="toggle-password" id="toggleResetConfirmPassword" aria-label="Mostrar confirmação de senha">
+                            <i class="fas fa-eye" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="form-actions" style="margin-top:20px; display:flex; gap:10px; justify-content:flex-end;">
+                    <button type="button" class="btn btn-secondary" id="btn-cancel-reset" style="width:auto;">
+                        Cancelar
+                    </button>
+                    <button type="submit" class="btn btn-primary" id="btn-submit-reset" style="width:auto;">
+                        <i class="fas fa-check"></i> Atualizar Senha
+                    </button>
+                </div>
+                <div id="reset-password-feedback" class="feedback-msg" aria-live="polite"></div>
             </form>
         </div>
     </div>
