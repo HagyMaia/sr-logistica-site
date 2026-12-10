@@ -3,14 +3,19 @@
  * Gerenciamento completo de Motoristas, Passageiros e Comunicados
  */
 
-// 1. OBTENÇÃO SEGURA DO CLIENTE SUPABASE
-const SUPABASE_URL = window.SUPABASE_URL || "https://lvdplhnbkkmlcxeuqhdo.supabase.co";
-const SUPABASE_ANON_KEY = window.SUPABASE_KEY || "sb_publishable_CoC8vHLwAQ3kGsXwWBlaoA_4LB5SzsK";
+// 1. OBTENÇÃO SEGURA DO CLIENTE SUPABASE COM PRIORIDADE PARA A ANON_KEY DA HOSTINGER
+const SUPABASE_URL =
+  (typeof window !== "undefined" && (window.SUPABASE_URL || window.NEXT_PUBLIC_SUPABASE_URL)) ||
+  "https://api.srlogisticatrasporte.com.br";
+const SUPABASE_ANON_KEY =
+  (typeof window !== "undefined" &&
+    (window.SUPABASE_ANON_KEY || window.NEXT_PUBLIC_SUPABASE_ANON_KEY || window.SUPABASE_KEY)) ||
+  "";
 
 const supabaseClient =
   window.supabaseClient ||
   window._srSupabase ||
-  (typeof window !== "undefined" && window.supabase
+  (typeof window !== "undefined" && window.supabase && SUPABASE_ANON_KEY
     ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
         auth: {
           persistSession: true,
@@ -389,6 +394,13 @@ let isResetPasswordMode = false;
 async function checkUserIsAdmin(user) {
   if (!user || !user.id || !supabaseClient) return false;
   try {
+    const userEmail = (user.email || "").toLowerCase().trim();
+    if (userEmail === "srlogistica21@gmail.com") return true;
+
+    if (user.app_metadata && (user.app_metadata.role === "admin" || user.app_metadata.claims_admin === true)) {
+      return true;
+    }
+
     const { data, error } = await supabaseClient
       .from("profiles")
       .select("role")
@@ -424,6 +436,7 @@ function checkUrlForRecoveryToken() {
   if (
     hash.includes("type=recovery") ||
     search.includes("type=recovery") ||
+    search.includes("mode=reset") ||
     (search.includes("code=") && !hash.includes("#overview"))
   ) {
     console.log("[Admin Auth] Token de recuperação de senha detectado na URL.");
@@ -695,7 +708,10 @@ function setupForgotPasswordModal() {
       }
 
       try {
-        const redirectTo = window.location.origin + window.location.pathname;
+        const redirectTo =
+          window.location.origin +
+          (window.location.pathname.endsWith('.html') ? window.location.pathname : '/admin.html') +
+          '?mode=reset';
         const { error } = await supabaseClient.auth.resetPasswordForEmail(
           email,
           { redirectTo },

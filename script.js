@@ -1,6 +1,11 @@
 (() => {
-  const SUPABASE_URL = "https://lvdplhnbkkmlcxeuqhdo.supabase.co";
-  const SUPABASE_KEY = "sb_publishable_CoC8vHLwAQ3kGsXwWBlaoA_4LB5SzsK";
+  const SUPABASE_URL =
+    (typeof window !== "undefined" && (window.SUPABASE_URL || window.NEXT_PUBLIC_SUPABASE_URL)) ||
+    "https://api.srlogisticatrasporte.com.br";
+  const SUPABASE_KEY =
+    (typeof window !== "undefined" &&
+      (window.SUPABASE_ANON_KEY || window.NEXT_PUBLIC_SUPABASE_ANON_KEY || window.SUPABASE_KEY)) ||
+    "";
 
   const escapeHTML = (value) => {
     const div = document.createElement("div");
@@ -159,7 +164,7 @@
         if (passFeedback) passFeedback.style.display = "none";
 
         try {
-          const supabase = window._srSupabase || (window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null);
+          const supabase = window._srSupabase || (window.supabase && SUPABASE_KEY ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null);
           if (!supabase) throw new Error("Cliente de banco de dados não inicializado.");
 
           const newId = (typeof crypto !== "undefined" && crypto.randomUUID) ? crypto.randomUUID() : `pass-${Date.now()}`;
@@ -225,7 +230,7 @@
     }
 
     // Carregamento de Comunicados Públicos do Supabase
-    const supabase = window._srSupabase || (window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null);
+    const supabase = window._srSupabase || (window.supabase && SUPABASE_KEY ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null);
 
     if (!supabase || !postsContainer) return;
 
