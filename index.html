@@ -12,7 +12,7 @@
     <meta property="og:url" content="https://www.srlogisticatrasporte.com.br/">
     <meta property="og:title" content="SR Logística | Mobilidade Corporativa e Aplicativo de Passageiros">
     <meta property="og:description" content="Transporte corporativo sob medida em Manaus. Solicite viagens em tempo real com motoristas homologados e acompanhamento GPS.">
-    <meta property="og:image" content="https://srlogpassageiro.vercel.app/screenshots/narrow.png">
+    <meta property="og:image" content="https://www.srlogisticatrasporte.com.br/assets/img/sobre.png">
     <meta property="og:locale" content="pt_BR">
     <meta property="og:site_name" content="SR Logística">
 
@@ -30,7 +30,7 @@
             <div class="nav-links" id="nav-links">
                 <a href="#solucoes">Soluções</a>
                 <a href="#empresa">A empresa</a>
-                <a href="#app-passageiro">App Passageiro</a>
+                <a href="#aplicativos">Aplicativos</a>
                 <a href="#cadastro-passageiro" class="highlight-link"><i class="fas fa-user-plus"></i> Solicitar Cadastro</a>
                 <a href="#novidades">Atualizações</a>
                 <a href="admin.html" class="admin-link"><i class="fas fa-lock"></i> Painel Admin</a>
@@ -49,9 +49,10 @@
                     <h1>Mobilidade que mantém sua operação <i>em movimento.</i></h1>
                     <p>Rotas confiáveis para pessoas, turnos e decisões importantes. A SR cuida do deslocamento para sua empresa cuidar do que importa.</p>
                     <div class="hero-actions">
-                        <a class="btn btn-primary" href="https://srlogpassageiro.vercel.app" target="_blank"><i class="fas fa-mobile-screen-button"></i> Abrir App Passageiro</a>
+                        <a class="btn btn-primary" href="https://srlogistica-passageiro-main.vercel.app" target="_blank" rel="noopener noreferrer"><i class="fas fa-user"></i> App Passageiro</a>
+                        <a class="btn btn-primary btn-hero-motorista" href="https://mobipro-360-mdrg.vercel.app" target="_blank" rel="noopener noreferrer"><i class="fas fa-car-side"></i> App Motorista</a>
                         <a class="btn btn-primary" style="background:#268269;" href="#cadastro-passageiro"><i class="fas fa-user-check"></i> Solicitar Cadastro</a>
-                        <a class="hero-text-link" href="https://wa.me/5592984162443" target="_blank">Falar no WhatsApp <i class="fab fa-whatsapp"></i></a>
+                        <a class="hero-text-link" href="https://wa.me/5592984162443" target="_blank" rel="noopener noreferrer">Falar no WhatsApp <i class="fab fa-whatsapp"></i></a>
                     </div>
                 </div>
                 <div class="hero-foot"><span>SR LOGÍSTICA E TRANSPORTE LTDA</span><span class="route-line"><i></i><i></i><i></i></span><span>52.967.828/0001-17</span></div>
@@ -143,41 +144,98 @@
             </div>
         </section>
 
-        <!-- Seção App do Passageiro & Cadastro de Usuários -->
-        <section id="app-passageiro" class="section app-section">
+        <!-- Seção Aplicativos Oficiais & Cadastro de Usuários -->
+        <section id="aplicativos" class="section app-section">
+            <div id="app-passageiro"></div>
+            <div id="app-motorista"></div>
             <div class="container">
                 <div class="section-heading reveal">
-                    <span class="eyebrow">Mobilidade Digital</span>
-                    <h2>Aplicativo do Passageiro</h2>
-                    <p>Solicite viagens corporativas e acompanhe seu transporte em tempo real com agilidade e segurança.</p>
+                    <span class="eyebrow">Mobilidade Digital & Frota Conectada</span>
+                    <h2>Aplicativos Oficiais SR Logística</h2>
+                    <p>Tecnologia em tempo real para Passageiros e Motoristas parceiros. Acesse direto pelo navegador ou instale como aplicativo no seu smartphone Android, iOS ou computador.</p>
                 </div>
 
-                <div class="app-grid">
-                    <!-- Card de Informações e Download -->
+                <div class="apps-showcase-grid">
+                    <!-- Card App Passageiro -->
                     <div class="app-info-card reveal">
-                        <span class="app-badge-tag"><i class="fas fa-bolt"></i> Disponível para Celular e Web</span>
+                        <div class="app-card-header">
+                            <span class="app-badge-tag"><i class="fas fa-user"></i> Passageiro · PWA & Web</span>
+                            <span class="pwa-ready-pill"><i class="fas fa-check-circle"></i> PWA Oficial</span>
+                        </div>
                         <h3>SR Logística Passageiro</h3>
-                        <p>O aplicativo oficial para colaboradores e parceiros solicitarem transportes, corridas sob demanda ou turnos corporativos.</p>
+                        <p>O aplicativo oficial para colaboradores e parceiros solicitarem transportes corporativos, corridas sob demanda e viagens faturadas via Voucher.</p>
                         
                         <ul class="app-features-list">
                             <li><i class="fas fa-circle-check"></i> <strong>GPS em Tempo Real:</strong> Acompanhe a rota e a localização exata do motorista.</li>
-                            <li><i class="fas fa-circle-check"></i> <strong>Endereço Preciso:</strong> Exibição detalhada com rua e número antes do embarque.</li>
-                            <li><i class="fas fa-circle-check"></i> <strong>Voucher Corporativo Padrão:</strong> Viagens faturadas automaticamente pela sua empresa.</li>
-                            <li><i class="fas fa-circle-check"></i> <strong>Foto de Perfil Segura:</strong> Identificação clara e confiável com aprovação administrativa.</li>
+                            <li><i class="fas fa-circle-check"></i> <strong>Voucher Corporativo Padrão:</strong> Viagens faturadas diretamente pela sua empresa.</li>
+                            <li><i class="fas fa-circle-check"></i> <strong>Acesso Google ou E-mail:</strong> Login rápido com autenticação segura.</li>
+                            <li><i class="fas fa-circle-check"></i> <strong>PWA Seguro:</strong> Instalação instantânea sem riscos de arquivos APK externos.</li>
                         </ul>
 
                         <div class="app-buttons-group">
-                            <a href="https://srlogpassageiro.vercel.app" target="_blank" class="btn-app-main">
-                                <i class="fas fa-mobile-screen-button"></i> Abrir Aplicativo do Passageiro
+                            <a href="https://srlogistica-passageiro-main.vercel.app" target="_blank" rel="noopener noreferrer" class="btn-app-main">
+                                <i class="fas fa-arrow-up-right-from-square"></i> Acessar Aplicativo Passageiro
                             </a>
-                            <a href="https://srlogpassageiro.vercel.app/sr-passageiro.apk" class="btn-app-outline">
-                                <i class="fab fa-android"></i> Baixar App para Android (.APK)
-                            </a>
+                            <button type="button" class="btn-app-outline btn-install-guide" data-app="passageiro">
+                                <i class="fas fa-download"></i> Instalar Aplicativo (PWA)
+                            </button>
+                        </div>
+
+                        <div class="app-qr-box">
+                            <img src="assets/img/qr-passageiro.png" alt="QR Code App Passageiro" class="qr-img">
+                            <div class="qr-desc">
+                                <strong>Abrir no Celular:</strong>
+                                <span>Aponte a câmera do seu smartphone para acessar ou instalar o app.</span>
+                            </div>
                         </div>
                     </div>
 
-                    <!-- Card de Formulário de Cadastro de Passageiro -->
-                    <div id="cadastro-passageiro" class="pass-form-card reveal">
+                    <!-- Card App Motorista -->
+                    <div class="app-info-card reveal">
+                        <div class="app-card-header">
+                            <span class="app-badge-tag driver-tag"><i class="fas fa-car-side"></i> Motorista · PWA & Web</span>
+                            <span class="pwa-ready-pill"><i class="fas fa-check-circle"></i> PWA Oficial</span>
+                        </div>
+                        <h3>SR Motorista (MobiPro 360)</h3>
+                        <p>A plataforma operacional para condutores credenciados receberem chamados, turnos corporativos e operarem rotas com acompanhamento contínuo.</p>
+                        
+                        <ul class="app-features-list">
+                            <li><i class="fas fa-circle-check"></i> <strong>Recepção de Corridas:</strong> Atendimento a vouchers corporativos e chamados particulares.</li>
+                            <li><i class="fas fa-circle-check"></i> <strong>Navegação Integrada:</strong> Rotas otimizadas com cálculo de trajeto em tempo real.</li>
+                            <li><i class="fas fa-circle-check"></i> <strong>Gestão de Repasses:</strong> Acompanhamento transparente de corridas concluídas.</li>
+                            <li><i class="fas fa-circle-check"></i> <strong>Compatibilidade Total:</strong> Otimizado para smartphones Android, iOS e tablets.</li>
+                        </ul>
+
+                        <div class="app-buttons-group">
+                            <a href="https://mobipro-360-mdrg.vercel.app" target="_blank" rel="noopener noreferrer" class="btn-app-main btn-driver-main">
+                                <i class="fas fa-arrow-up-right-from-square"></i> Acessar Aplicativo Motorista
+                            </a>
+                            <button type="button" class="btn-app-outline btn-install-guide" data-app="motorista">
+                                <i class="fas fa-download"></i> Instalar Aplicativo (PWA)
+                            </button>
+                        </div>
+
+                        <div class="app-qr-box">
+                            <img src="assets/img/qr-motorista.png" alt="QR Code App Motorista" class="qr-img">
+                            <div class="qr-desc">
+                                <strong>Abrir no Celular:</strong>
+                                <span>Aponte a câmera para abrir o painel de condução no seu smartphone.</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Banner Informativo de Instalação e Segurança PWA -->
+                <div class="pwa-security-strip reveal">
+                    <div class="pwa-strip-icon"><i class="fas fa-shield-halved"></i></div>
+                    <div class="pwa-strip-text">
+                        <h4>Instalação Oficial e Segura via PWA (Sem necessidade de APK externo)</h4>
+                        <p>Nossos aplicativos operam no padrão moderno <strong>Progressive Web App (PWA)</strong>. Você não precisa baixar arquivos <code>.apk</code> desatualizados ou de fontes não verificadas que possam comprometer a segurança do seu aparelho. A instalação é feita diretamente pelo navegador oficial (Google Chrome ou Safari), garantindo sincronização imediata com a nossa central de operações, menor consumo de memória e total proteção.</p>
+                    </div>
+                </div>
+
+                <!-- Card de Formulário de Cadastro de Passageiro -->
+                <div id="cadastro-passageiro" class="pass-form-card reveal" style="margin-top: 40px;">
                         <div class="pass-form-header">
                             <span class="app-badge-tag" style="background:var(--green-soft); color:var(--green);"><i class="fas fa-shield-halved"></i> Cadastro de Passageiro</span>
                             <h3>Solicitar Acesso / Cadastro</h3>
@@ -232,12 +290,68 @@
 
         <section id="novidades" class="section updates-section"><div class="container"><div class="section-heading compact reveal"><div><span class="eyebrow">Mural da operação</span><h2>Novidades e avisos.</h2></div><p>Informações recentes para acompanhar a nossa operação.</p></div><div id="posts-feed" class="posts-grid"><p class="loading-text">Carregando atualizações...</p></div></div></section>
 
-        <section id="contato" class="contact-section"><div class="container contact-grid"><div class="contact-copy reveal"><span class="eyebrow light">Vamos conversar</span><h2>Uma rota melhor começa com uma boa conversa.</h2><p>Conte o que sua operação precisa. A nossa equipe retorna para entender o cenário e desenhar o próximo passo.</p><a class="btn btn-primary" href="https://wa.me/5592984162443" target="_blank"><i class="fab fa-whatsapp"></i> Falar pelo WhatsApp</a></div><div class="contact-details reveal"><div class="detail-row"><i class="fas fa-phone"></i><div><span>Telefone / WhatsApp</span><a href="tel:+5592984162443">(92) 98416-2443</a></div></div><div class="detail-row"><i class="fas fa-user-tie"></i><div><span>Contato</span><a href="https://wa.me/5592984162443" target="_blank">Silvio Ramos · (92) 98416-2443</a></div></div><div class="detail-row"><i class="fas fa-envelope"></i><div><span>E-mail</span><a href="mailto:srlogistica21@gmail.com">srlogistica21@gmail.com</a></div></div><div class="detail-row"><i class="fas fa-location-dot"></i><div><span>Onde estamos</span><p>Rua Rio Capauati, 24<br>São José Operário · Manaus/AM</p></div></div></div></div></section>
+        <section id="contato" class="contact-section"><div class="container contact-grid"><div class="contact-copy reveal"><span class="eyebrow light">Vamos conversar</span><h2>Uma rota melhor começa com uma boa conversa.</h2><p>Conte o que sua operação precisa. A nossa equipe retorna para entender o cenário e desenhar o próximo passo.</p><a class="btn btn-primary" href="https://wa.me/5592984162443" target="_blank" rel="noopener noreferrer"><i class="fab fa-whatsapp"></i> Falar pelo WhatsApp</a></div><div class="contact-details reveal"><div class="detail-row"><i class="fas fa-phone"></i><div><span>Telefone / WhatsApp</span><a href="tel:+5592984162443">(92) 98416-2443</a></div></div><div class="detail-row"><i class="fas fa-user-tie"></i><div><span>Contato</span><a href="https://wa.me/5592984162443" target="_blank" rel="noopener noreferrer">Silvio Ramos · (92) 98416-2443</a></div></div><div class="detail-row"><i class="fas fa-envelope"></i><div><span>E-mail</span><a href="mailto:srlogistica21@gmail.com">srlogistica21@gmail.com</a></div></div><div class="detail-row"><i class="fas fa-location-dot"></i><div><span>Onde estamos</span><p>Rua Rio Capauati, 24<br>São José Operário · Manaus/AM</p></div></div></div></div></section>
     </main>
-    <footer><div class="container footer-inner"><a class="logo" href="#inicio"><span class="brand-mark">SR</span><span>SR <em>Logística</em></span></a><span>© 2026 · Transporte com propósito.</span><a href="admin.html">Acesso administrativo <i class="fas fa-arrow-up-right-from-square"></i></a></div></footer>
+    <footer>
+        <div class="container footer-inner">
+            <a class="logo" href="#inicio"><span class="brand-mark">SR</span><span>SR <em>Logística</em></span></a>
+            <div class="footer-links">
+                <a href="https://srlogistica-passageiro-main.vercel.app" target="_blank" rel="noopener noreferrer"><i class="fas fa-mobile-screen"></i> App Passageiro</a>
+                <span class="footer-sep">·</span>
+                <a href="https://mobipro-360-mdrg.vercel.app" target="_blank" rel="noopener noreferrer"><i class="fas fa-car-side"></i> App Motorista</a>
+                <span class="footer-sep">·</span>
+                <a href="admin.html"><i class="fas fa-lock"></i> Painel Admin</a>
+            </div>
+            <span>© 2026 · Transporte com propósito.</span>
+        </div>
+    </footer>
 
-    <div id="promo-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-content"><button id="close-modal" class="close-modal" aria-label="Fechar aviso"><i class="fas fa-xmark"></i></button><span id="modal-badge" class="post-badge">AVISO</span><img id="modal-image" src="" alt="" class="hidden"><h2 id="modal-title">Atualização</h2><p id="modal-text"></p><a class="btn btn-primary" href="https://wa.me/5592984162443" target="_blank"><i class="fab fa-whatsapp"></i> Falar com a equipe</a></div></div>
-    <a class="whatsapp-float" href="https://wa.me/5592984162443" target="_blank" aria-label="Falar conosco no WhatsApp"><i class="fab fa-whatsapp"></i></a>
+    <div id="promo-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-content"><button id="close-modal" class="close-modal" aria-label="Fechar aviso"><i class="fas fa-xmark"></i></button><span id="modal-badge" class="post-badge">AVISO</span><img id="modal-image" src="" alt="" class="hidden"><h2 id="modal-title">Atualização</h2><p id="modal-text"></p><a class="btn btn-primary" href="https://wa.me/5592984162443" target="_blank" rel="noopener noreferrer"><i class="fab fa-whatsapp"></i> Falar com a equipe</a></div></div>
+
+    <!-- Modal Guia de Instalação PWA -->
+    <div id="pwa-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pwa-modal-title">
+        <div class="modal-content pwa-modal-card">
+            <button id="close-pwa-modal" class="close-modal" aria-label="Fechar guia"><i class="fas fa-xmark"></i></button>
+            <span id="pwa-modal-badge" class="post-badge" style="background:var(--green-soft); color:var(--green);"><i class="fas fa-mobile-screen"></i> INSTALAÇÃO OFICIAL PWA</span>
+            <h2 id="pwa-modal-title" style="margin-top: 12px; font-size: 1.45rem;">Como Instalar o Aplicativo</h2>
+            <p id="pwa-modal-subtitle" style="color: var(--muted); font-size: 0.88rem; margin-bottom: 16px; line-height: 1.5;">
+                Sem downloads de arquivos APK não assinados. Instalação rápida, oficial e segura direto pelo navegador.
+            </p>
+            
+            <div class="pwa-guide-steps">
+                <div class="pwa-step-item">
+                    <div class="step-num"><i class="fab fa-android"></i></div>
+                    <div class="step-desc">
+                        <strong>No Android (Google Chrome):</strong>
+                        <span>Abra o app no Chrome, toque no menu de 3 pontos no canto superior e selecione <b>"Instalar aplicativo"</b> ou <b>"Adicionar à tela inicial"</b>.</span>
+                    </div>
+                </div>
+
+                <div class="pwa-step-item">
+                    <div class="step-num"><i class="fab fa-apple"></i></div>
+                    <div class="step-desc">
+                        <strong>No iPhone / iPad (Safari):</strong>
+                        <span>Abra o app no Safari, toque no botão <b>Compartilhar</b> (ícone de quadrado com seta para cima) e selecione <b>"Adicionar à Tela de Início"</b>.</span>
+                    </div>
+                </div>
+
+                <div class="pwa-step-item">
+                    <div class="step-num"><i class="fas fa-laptop"></i></div>
+                    <div class="step-desc">
+                        <strong>No Computador (Chrome / Edge):</strong>
+                        <span>Na barra de endereços do navegador, clique no ícone de instalar (ao lado da estrela de favoritos) e confirme em <b>"Instalar"</b>.</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="pwa-modal-actions" style="margin-top: 20px; display: flex; gap: 12px;">
+                <a id="pwa-modal-launch-btn" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="flex: 1; text-align: center; justify-content: center;">
+                    <i class="fas fa-arrow-up-right-from-square"></i> Abrir Aplicativo Agora
+                </a>
+            </div>
+        </div>
+    </div>
+    <a class="whatsapp-float" href="https://wa.me/5592984162443" target="_blank" rel="noopener noreferrer" aria-label="Falar conosco no WhatsApp"><i class="fab fa-whatsapp"></i></a>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="supabase-config.js"></script>
     <script src="script.js"></script>

@@ -1559,6 +1559,235 @@ body.dark-mode .app-info-card h3 {
   background: var(--amber-soft);
 }
 
+/* Hero Motorista Button */
+.hero-actions .btn-hero-motorista {
+  background: rgba(19, 43, 56, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  color: #ffffff;
+}
+
+.hero-actions .btn-hero-motorista:hover {
+  background: var(--navy);
+  border-color: var(--amber);
+}
+
+/* Grid de Showcase dos Aplicativos */
+.apps-showcase-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 32px;
+  margin-top: 36px;
+}
+
+.app-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.app-badge-tag.driver-tag {
+  background: var(--green-soft);
+  color: var(--green);
+  border-color: rgba(38, 130, 105, 0.4);
+}
+
+.pwa-ready-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--green-soft);
+  color: var(--green);
+  border-radius: 50px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  border: 1px solid rgba(38, 130, 105, 0.3);
+}
+
+.btn-app-main.btn-driver-main {
+  background: #184e42;
+}
+
+.btn-app-main.btn-driver-main:hover {
+  background: #123e34;
+}
+
+/* QR Code no Card do App */
+.app-qr-box {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 18px;
+  background: var(--paper);
+  border: 1px dashed var(--line);
+  border-radius: 16px;
+  margin-top: 4px;
+}
+
+.app-qr-box .qr-img {
+  width: 80px;
+  height: 80px;
+  border-radius: 10px;
+  background: #ffffff;
+  padding: 4px;
+  border: 1px solid var(--line);
+  flex-shrink: 0;
+  object-fit: contain;
+}
+
+.app-qr-box .qr-desc {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.app-qr-box .qr-desc strong {
+  color: var(--ink);
+  font-size: 0.88rem;
+}
+
+/* Banner de Segurança e Instalação PWA */
+.pwa-security-strip {
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--green);
+  border-radius: 18px;
+  padding: 24px 28px;
+  margin-top: 32px;
+  box-shadow: var(--shadow);
+}
+
+.pwa-strip-icon {
+  width: 46px;
+  height: 46px;
+  border-radius: 12px;
+  background: var(--green-soft);
+  color: var(--green);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.3rem;
+  flex-shrink: 0;
+}
+
+.pwa-strip-text h4 {
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--navy);
+  margin-bottom: 6px;
+}
+
+body.dark-mode .pwa-strip-text h4 {
+  color: var(--ink);
+}
+
+.pwa-strip-text p {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.6;
+  margin: 0;
+}
+
+.pwa-strip-text code {
+  background: var(--paper);
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: 'DM Mono', monospace;
+  font-size: 0.85em;
+  color: var(--ink);
+}
+
+/* Modal Guia PWA */
+.pwa-modal-card {
+  max-width: 540px !important;
+  text-align: left;
+}
+
+.pwa-guide-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 16px;
+}
+
+.pwa-step-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px 16px;
+}
+
+.pwa-step-item .step-num {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--navy);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.1rem;
+  flex-shrink: 0;
+}
+
+body.dark-mode .pwa-step-item .step-num {
+  background: var(--navy-2);
+}
+
+.pwa-step-item .step-desc {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.86rem;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.pwa-step-item .step-desc strong {
+  color: var(--ink);
+  font-size: 0.92rem;
+}
+
+/* Footer Links */
+.footer-links {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.footer-links a {
+  color: #8ca2a4;
+  text-decoration: none;
+  font-size: 11px;
+  font-weight: 600;
+  transition: color 0.2s ease;
+}
+
+.footer-links a:hover {
+  color: var(--amber);
+}
+
+.footer-sep {
+  color: rgba(255, 255, 255, 0.2);
+}
+
+@media (max-width: 900px) {
+  .apps-showcase-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Card do Formulário de Cadastro */
 .pass-form-card {
   background: var(--white);

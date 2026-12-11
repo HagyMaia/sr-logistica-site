@@ -131,8 +131,50 @@
       if (event.target === modal) closeAnnouncement();
     });
 
+    // Modal Guia de Instalação PWA Oficial
+    const pwaModal = document.getElementById("pwa-modal");
+    const closePwaModal = document.getElementById("close-pwa-modal");
+    const pwaModalTitle = document.getElementById("pwa-modal-title");
+    const pwaModalLaunchBtn = document.getElementById("pwa-modal-launch-btn");
+
+    const closePwaGuide = () => {
+      pwaModal?.classList.add("hidden");
+    };
+
+    const openPwaGuide = (appName) => {
+      if (!pwaModal) return;
+      const isMotorista = appName === "motorista";
+      const targetUrl = isMotorista
+        ? "https://mobipro-360-mdrg.vercel.app"
+        : "https://srlogistica-passageiro-main.vercel.app";
+      const appTitle = isMotorista
+        ? "SR Motorista (MobiPro 360)"
+        : "SR Logística Passageiro";
+
+      if (pwaModalTitle) pwaModalTitle.textContent = `Como Instalar: ${appTitle}`;
+      if (pwaModalLaunchBtn) {
+        pwaModalLaunchBtn.href = targetUrl;
+        pwaModalLaunchBtn.innerHTML = `<i class="fas fa-arrow-up-right-from-square"></i> Acessar ${appTitle}`;
+      }
+      pwaModal.classList.remove("hidden");
+    };
+
+    document.querySelectorAll(".btn-install-guide").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openPwaGuide(btn.getAttribute("data-app"));
+      });
+    });
+
+    closePwaModal?.addEventListener("click", closePwaGuide);
+    pwaModal?.addEventListener("click", (event) => {
+      if (event.target === pwaModal) closePwaGuide();
+    });
+
     document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") closeAnnouncement();
+      if (event.key === "Escape") {
+        closeAnnouncement();
+        closePwaGuide();
+      }
     });
 
     // =========================================================================
