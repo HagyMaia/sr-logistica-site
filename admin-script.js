@@ -4,13 +4,15 @@
  */
 
 // 1. OBTENÇÃO SEGURA DO CLIENTE SUPABASE COM PRIORIDADE PARA A ANON_KEY DA HOSTINGER
+const CANONICAL_SUPABASE_ANON_KEY =
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzk2ODM4NjU0LCJleHAiOjE5NTQ1MTg2NTR9.50W60h5hASVUYwYny4xieYA6giugbagORFkYLCG5Ano";
 const SUPABASE_URL =
   (typeof window !== "undefined" && (window.SUPABASE_URL || window.NEXT_PUBLIC_SUPABASE_URL)) ||
   "https://api.srlogisticatrasporte.com.br";
 const SUPABASE_ANON_KEY =
   (typeof window !== "undefined" &&
     (window.SUPABASE_ANON_KEY || window.NEXT_PUBLIC_SUPABASE_ANON_KEY || window.SUPABASE_KEY)) ||
-  "";
+  CANONICAL_SUPABASE_ANON_KEY;
 
 const supabaseClient =
   window.supabaseClient ||
@@ -390,34 +392,34 @@ function setupPhotoModal() {
 // --- AUTENTICAÇÃO E CONTROLE DE ACESSO ---
 let isResetPasswordMode = false;
 
-// Validação de privilégios de administrador
+// Validação de privilégios de administrador via RPC do banco de dados (public.is_admin)
 async function checkUserIsAdmin(user) {
   if (!user || !user.id || !supabaseClient) return false;
   try {
-    const userEmail = (user.email || "").toLowerCase().trim();
-    if (userEmail === "srlogistica21@gmail.com") return true;
-
-    if (user.app_metadata && (user.app_metadata.role === "admin" || user.app_metadata.claims_admin === true)) {
-      return true;
+    // 1. Fonte soberana de autorização administrativa: RPC public.is_admin() no PostgreSQL
+    const { data: isRpcAdmin, error: rpcError } = await supabaseClient.rpc("is_admin");
+    if (!rpcError && typeof isRpcAdmin === "boolean") {
+      return isRpcAdmin;
     }
 
-    const { data, error } = await supabaseClient
+    if (rpcError) {
+      console.warn("[Admin Auth] Consulta à RPC is_admin retornou erro:", rpcError.message);
+    }
+
+    // 2. Fallback de contingência seguro no banco: tabela profiles (role = admin ou master)
+    // Regra estrita: NUNCA conceder privilégio exclusivamente por e-mail ou user_metadata.role
+    const { data: profData, error: profError } = await supabaseClient
       .from("profiles")
       .select("role")
       .eq("id", user.id)
       .maybeSingle();
 
-    if (error) {
-      console.warn("[Admin Auth] Consulta à tabela profiles falhou:", error.message);
-      if (user.user_metadata && user.user_metadata.role === "admin") return true;
-      return false;
-    }
-
-    if (data && data.role === "admin") {
+    if (!profError && profData && (profData.role === "admin" || profData.role === "master")) {
       return true;
     }
 
-    if (user.user_metadata && user.user_metadata.role === "admin") {
+    // 3. Verificação em app_metadata.role (atribuído exclusivamente pelo servidor / backend)
+    if (user.app_metadata && (user.app_metadata.role === "admin" || user.app_metadata.claims_admin === true)) {
       return true;
     }
 
