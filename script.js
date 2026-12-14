@@ -136,6 +136,7 @@
     const closePwaModal = document.getElementById("close-pwa-modal");
     const pwaModalTitle = document.getElementById("pwa-modal-title");
     const pwaModalLaunchBtn = document.getElementById("pwa-modal-launch-btn");
+    const pwaModalQr = document.getElementById("pwa-modal-qrcode");
 
     const closePwaGuide = () => {
       pwaModal?.classList.add("hidden");
@@ -144,17 +145,31 @@
     const openPwaGuide = (appName) => {
       if (!pwaModal) return;
       const isMotorista = appName === "motorista";
-      const targetUrl = isMotorista
-        ? "https://mobipro-360-mdrg.vercel.app"
-        : "https://srlogistica-passageiro-main.vercel.app";
-      const appTitle = isMotorista
-        ? "SR Motorista (MobiPro 360)"
-        : "SR Logística Passageiro";
+      const appConfig = window.SR_CONFIG?.APPS?.[isMotorista ? "motorista" : "passageiro"];
+      const targetUrl =
+        appConfig?.url ||
+        (isMotorista
+          ? "https://mobipro-360-mdrg.vercel.app"
+          : "https://srlogistica-passageiro-main.vercel.app");
+      const appTitle =
+        appConfig?.name ||
+        (isMotorista
+          ? "SR Motorista (MobiPro 360)"
+          : "SR Logística Passageiro");
+      const qrCode =
+        appConfig?.qrCode ||
+        (isMotorista
+          ? "assets/img/qr-motorista.png"
+          : "assets/img/qr-passageiro.png");
 
       if (pwaModalTitle) pwaModalTitle.textContent = `Como Instalar: ${appTitle}`;
+      if (pwaModalQr) {
+        pwaModalQr.src = qrCode;
+        pwaModalQr.alt = `QR Code ${appTitle}`;
+      }
       if (pwaModalLaunchBtn) {
         pwaModalLaunchBtn.href = targetUrl;
-        pwaModalLaunchBtn.innerHTML = `<i class="fas fa-arrow-up-right-from-square"></i> Acessar ${appTitle}`;
+        pwaModalLaunchBtn.innerHTML = `<i class="fas fa-arrow-up-right-from-square"></i> Acessar / Instalar ${appTitle}`;
       }
       pwaModal.classList.remove("hidden");
     };
