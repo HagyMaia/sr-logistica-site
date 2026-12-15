@@ -86,6 +86,7 @@ BEGIN
 
   -- 3. Atualização de timestamp de telemetria:
   -- Atualiza estritamente quando há telemetria válida ou ping de localização.
+  -- NÃO atualiza timestamp por simples alteração de is_online.
   IF NEW.last_location_at IS NOT NULL AND (OLD.last_location_at IS NULL OR NEW.last_location_at IS DISTINCT FROM OLD.last_location_at) THEN
     -- Não permitir timestamps no futuro (> 5 minutos)
     IF NEW.last_location_at > (now() + interval '5 minutes') THEN
@@ -97,7 +98,6 @@ BEGIN
     OR NEW.latitude IS DISTINCT FROM OLD.latitude
     OR OLD.longitude IS NULL
     OR NEW.longitude IS DISTINCT FROM OLD.longitude
-    OR (NEW.is_online IS TRUE AND OLD.is_online IS NOT TRUE)
   ) THEN
     NEW.last_location_at := now();
   END IF;
@@ -249,15 +249,15 @@ BEGIN
       );
     END IF;
 
-    IF v_driver.latitude IS NULL OR v_driver.longitude IS NULL THEN
+    IF v_driver.latitude IS NULL OR v_driver.longitude IS NULL OR v_driver.last_location_at IS NULL THEN
       RETURN jsonb_build_object(
         'success', false,
         'code', 'DRIVER_NO_GPS',
-        'message', 'Motorista não possui coordenadas de GPS cadastradas para despacho imediato.'
+        'message', 'Motorista não possui coordenadas de GPS cadastradas ou telemetria válida para despacho imediato.'
       );
     END IF;
 
-    IF v_driver.last_location_at IS NOT NULL AND v_driver.last_location_at < (v_now - interval '60 minutes') THEN
+    IF v_driver.last_location_at < (v_now - interval '60 minutes') THEN
       RETURN jsonb_build_object(
         'success', false,
         'code', 'DRIVER_GPS_STALE',
@@ -453,13 +453,22 @@ BEGIN
     );
   END IF;
 
-  -- 3. Lock pessimista do novo motorista (2º na ordem determinística)
-  SELECT * INTO v_new_driver
-  FROM public.motoristas
-  WHERE id = p_new_driver_id
-  FOR UPDATE;
+  v_old_driver_id := v_ride.driver_id;
 
-  IF NOT FOUND THEN
+  -- 3. Lock pessimista dos motoristas por ordem determinística de UUID (previne deadlock ABBA)
+  IF v_old_driver_id IS NOT NULL AND v_old_driver_id <> p_new_driver_id THEN
+    IF p_new_driver_id < v_old_driver_id THEN
+      SELECT * INTO v_new_driver FROM public.motoristas WHERE id = p_new_driver_id FOR UPDATE;
+      SELECT * INTO v_old_driver FROM public.motoristas WHERE id = v_old_driver_id FOR UPDATE;
+    ELSE
+      SELECT * INTO v_old_driver FROM public.motoristas WHERE id = v_old_driver_id FOR UPDATE;
+      SELECT * INTO v_new_driver FROM public.motoristas WHERE id = p_new_driver_id FOR UPDATE;
+    END IF;
+  ELSE
+    SELECT * INTO v_new_driver FROM public.motoristas WHERE id = p_new_driver_id FOR UPDATE;
+  END IF;
+
+  IF v_new_driver.id IS NULL THEN
     RETURN jsonb_build_object('success', false, 'code', 'DRIVER_NOT_FOUND', 'message', 'Novo motorista não encontrado.');
   END IF;
 
@@ -478,6 +487,22 @@ BEGIN
         'success', false,
         'code', 'NEW_DRIVER_BUSY',
         'message', format('O novo motorista está indisponível para atendimento imediato (work_status: %s).', v_new_driver.work_status)
+      );
+    END IF;
+
+    IF v_new_driver.latitude IS NULL OR v_new_driver.longitude IS NULL OR v_new_driver.last_location_at IS NULL THEN
+      RETURN jsonb_build_object(
+        'success', false,
+        'code', 'DRIVER_NO_GPS',
+        'message', 'Novo motorista não possui coordenadas de GPS cadastradas ou telemetria válida para atendimento imediato.'
+      );
+    END IF;
+
+    IF v_new_driver.last_location_at < (v_now - interval '60 minutes') THEN
+      RETURN jsonb_build_object(
+        'success', false,
+        'code', 'DRIVER_GPS_STALE',
+        'message', 'Telemetria de localização do novo motorista desatualizada há mais de 60 minutos.'
       );
     END IF;
 
@@ -524,17 +549,7 @@ BEGIN
     );
   END IF;
 
-  v_old_driver_id := v_ride.driver_id;
-
-  -- 5. Lock pessimista do motorista anterior (3º na ordem determinística)
-  IF v_old_driver_id IS NOT NULL AND v_old_driver_id <> p_new_driver_id THEN
-    SELECT * INTO v_old_driver
-    FROM public.motoristas
-    WHERE id = v_old_driver_id
-    FOR UPDATE;
-  END IF;
-
-  -- 6. Define status conforme auto_confirm
+  -- 5. Define status conforme auto_confirm
   IF p_auto_confirm THEN
     v_target_status := 'ACCEPTED'::public.ride_status;
     v_target_dispatch_status := 'CONFIRMED';
@@ -797,6 +812,22 @@ BEGIN
           'success', false,
           'code', 'DRIVER_BUSY',
           'message', format('Motorista indisponível para atendimento imediato (work_status: %s).', v_driver.work_status)
+        );
+      END IF;
+
+      IF v_driver.latitude IS NULL OR v_driver.longitude IS NULL OR v_driver.last_location_at IS NULL THEN
+        RETURN jsonb_build_object(
+          'success', false,
+          'code', 'DRIVER_NO_GPS',
+          'message', 'Motorista não possui coordenadas de GPS cadastradas ou telemetria válida para despacho imediato.'
+        );
+      END IF;
+
+      IF v_driver.last_location_at < (v_now - interval '60 minutes') THEN
+        RETURN jsonb_build_object(
+          'success', false,
+          'code', 'DRIVER_GPS_STALE',
+          'message', 'Telemetria de localização do motorista desatualizada há mais de 60 minutos.'
         );
       END IF;
 
@@ -1111,8 +1142,14 @@ BEGIN
     RETURN jsonb_build_object('success', false, 'code', 'NOT_ASSIGNED_TO_YOU', 'message', 'Esta corrida não está atribuída a você.');
   END IF;
 
-  IF v_ride.status::text IN ('ARRIVED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED') THEN
-    RETURN jsonb_build_object('success', false, 'code', 'INVALID_RIDE_STATE', 'message', format('Não é possível recusar corrida no status %s.', v_ride.status));
+  -- Validação estrita: aceitar exclusivamente reservas pendentes válidas
+  -- Impede categoricamente a regressão de corridas confirmadas (ACCEPTED, CONFIRMED) ou em andamento
+  IF v_ride.status::text <> 'SEARCHING' OR v_ride.dispatch_status <> 'ASSIGNED_PENDING_CONFIRMATION' THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'code', 'INVALID_RIDE_STATE',
+      'message', format('A recusa pelo motorista é permitida exclusivamente para reservas pendentes de confirmação (status atual: %s, despacho: %s). Corridas já aceitas, confirmadas ou em andamento não podem ser recusadas por esta via.', v_ride.status, v_ride.dispatch_status)
+    );
   END IF;
 
   -- 3. Transição atômica
@@ -1190,6 +1227,9 @@ DECLARE
   v_rows_affected int;
   v_is_voucher boolean;
   v_now timestamptz := now();
+  v_trip_start timestamptz;
+  v_trip_end timestamptz;
+  v_duration_min int;
 BEGIN
   v_caller_id := auth.uid();
   IF v_caller_id IS NULL THEN
@@ -1287,13 +1327,18 @@ BEGIN
     END IF;
   END IF;
 
+  -- Validação de expiração de reserva (limite de 15 minutos)
+  IF v_ride.dispatch_status = 'ASSIGNED_PENDING_CONFIRMATION' AND v_ride.dispatched_at IS NOT NULL AND v_ride.dispatched_at < (v_now - interval '15 minutes') THEN
+    RAISE EXCEPTION 'ASSIGNMENT_EXPIRED: O prazo de confirmação da reserva expirou (limite de 15 minutos).';
+  END IF;
+
   -- Proteção de Reserva Administrativa:
   -- Se corrida está reservada para outro motorista, rejeita aceite convencional
   IF v_ride.dispatch_status = 'ASSIGNED_PENDING_CONFIRMATION' AND v_ride.driver_id IS NOT NULL AND v_ride.driver_id <> p_driver_id THEN
     RAISE EXCEPTION 'RIDE_RESERVED_FOR_ANOTHER_DRIVER: Esta corrida foi reservada administrativamente para outro motorista.';
   END IF;
 
-  -- Se já estiver aceita por outro motorista
+  -- Se já estiver aceita por outro motorista ou cancelada
   IF v_ride.status::text <> 'SEARCHING' OR (v_ride.driver_id IS NOT NULL AND v_ride.driver_id <> p_driver_id) THEN
     RAISE EXCEPTION 'RIDE_ALREADY_TAKEN: A corrida não está mais disponível.';
   END IF;
@@ -1312,21 +1357,53 @@ BEGIN
     RAISE EXCEPTION 'DRIVER_NOT_APPROVED: O motorista não está aprovado para operar.';
   END IF;
 
-  -- Valida se motorista já está em corrida ativa
-  IF v_driver.work_status = 'BUSY'
-     OR EXISTS (
-       SELECT 1 FROM public.rides
-       WHERE driver_id = p_driver_id
-         AND id <> p_ride_id
-         AND (status IN ('ACCEPTED', 'ARRIVED', 'IN_PROGRESS') OR dispatch_status = 'ASSIGNED_PENDING_CONFIRMATION')
-     )
-     OR EXISTS (
-       SELECT 1 FROM public.corridas
-       WHERE (motorista_id = p_driver_id OR driver_id = p_driver_id)
-         AND id <> p_ride_id
-         AND status IN ('ACEITA', 'A_CAMINHO', 'CHEGOU', 'EM_ANDAMENTO', 'IN_PROGRESS')
-     ) THEN
-    RAISE EXCEPTION 'DRIVER_ALREADY_BUSY: O motorista já está em uma corrida ativa.';
+  -- Janela da corrida atual
+  v_trip_start := COALESCE(v_ride.scheduled_for, v_now);
+  v_duration_min := COALESCE((CASE WHEN v_ride.distance_km > 0 THEN CEIL(v_ride.distance_km * 3) ELSE 30 END)::int, 30);
+  v_trip_end := v_trip_start + (v_duration_min || ' minutes')::interval + interval '15 minutes';
+
+  -- Valida se motorista já está em atendimento ativo para corrida imediata (não bloqueia agendamento futuro sem conflito)
+  IF (v_ride.scheduled_for IS NULL OR v_ride.scheduled_for <= (v_now + interval '30 minutes')) THEN
+    IF v_driver.work_status = 'BUSY'
+       OR EXISTS (
+         SELECT 1 FROM public.rides
+         WHERE driver_id = p_driver_id
+           AND id <> p_ride_id
+           AND (
+             status::text IN ('ARRIVED', 'IN_PROGRESS')
+             OR (status::text = 'ACCEPTED' AND (scheduled_for IS NULL OR scheduled_for <= v_now + interval '10 minutes'))
+             OR (dispatch_status = 'ASSIGNED_PENDING_CONFIRMATION' AND (scheduled_for IS NULL OR scheduled_for <= v_now + interval '10 minutes'))
+           )
+       )
+       OR EXISTS (
+         SELECT 1 FROM public.corridas
+         WHERE (motorista_id = p_driver_id OR driver_id = p_driver_id)
+           AND id <> p_ride_id
+           AND (
+             status IN ('A_CAMINHO', 'CHEGOU', 'EM_ANDAMENTO', 'IN_PROGRESS')
+             OR (status = 'ACEITA' AND (scheduled_for IS NULL OR scheduled_for <= v_now + interval '10 minutes'))
+           )
+       ) THEN
+      RAISE EXCEPTION 'DRIVER_ALREADY_BUSY: O motorista já está em atendimento ativo para uma corrida imediata.';
+    END IF;
+  END IF;
+
+  -- Validação de conflitos de agenda com sobreposição (OVERLAPS)
+  IF EXISTS (
+    SELECT 1 FROM public.rides
+    WHERE driver_id = p_driver_id
+      AND id <> p_ride_id
+      AND (
+        status::text IN ('ACCEPTED', 'ARRIVED', 'IN_PROGRESS')
+        OR dispatch_status = 'ASSIGNED_PENDING_CONFIRMATION'
+      )
+      AND scheduled_for IS NOT NULL
+      AND (
+        scheduled_for,
+        scheduled_for + (COALESCE((CASE WHEN distance_km > 0 THEN CEIL(distance_km * 3) ELSE 30 END)::int, 30) || ' minutes')::interval + interval '15 minutes'
+      ) OVERLAPS (v_trip_start, v_trip_end)
+  ) THEN
+    RAISE EXCEPTION 'SCHEDULE_CONFLICT: O motorista possui outra corrida agendada com sobreposição de horário.';
   END IF;
 
   -- Validação de modalidades de pagamento permitidas ao motorista
@@ -1368,12 +1445,14 @@ BEGIN
     WHERE id = p_ride_id;
   END IF;
 
-  -- Atualiza o status do motorista para BUSY
-  UPDATE public.motoristas
-  SET work_status = 'BUSY',
-      status_operacional = 'EM_CORRIDA',
-      updated_at = v_now
-  WHERE id = p_driver_id;
+  -- Atualiza o status do motorista para BUSY apenas se a corrida for imediata
+  IF v_ride.scheduled_for IS NULL OR v_ride.scheduled_for <= (v_now + interval '10 minutes') THEN
+    UPDATE public.motoristas
+    SET work_status = 'BUSY',
+        status_operacional = 'EM_CORRIDA',
+        updated_at = v_now
+    WHERE id = p_driver_id;
+  END IF;
 
   PERFORM set_config('app.atomic_accept', '', true);
 
@@ -1402,6 +1481,8 @@ DECLARE
   v_expired_count int := 0;
   v_now timestamptz := now();
   v_threshold timestamptz := v_now - (p_timeout_minutes || ' minutes')::interval;
+  v_expired_ids uuid[];
+  v_released_driver_ids uuid[];
 BEGIN
   v_is_admin := (
     COALESCE(current_setting('request.jwt.claim.role', true), '') = 'service_role'
@@ -1414,31 +1495,60 @@ BEGIN
 
   PERFORM set_config('app.atomic_accept', 'true', true);
 
-  WITH expired AS (
+  -- Atualiza public.rides e captura estritamente os IDs das corridas e motoristas afetados
+  WITH expired_rides AS (
     UPDATE public.rides
     SET driver_id = NULL,
         status = 'SEARCHING'::public.ride_status,
         dispatch_status = 'EXPIRED',
         updated_at = v_now
     WHERE dispatch_status = 'ASSIGNED_PENDING_CONFIRMATION'
+      AND status = 'SEARCHING'::public.ride_status
       AND dispatched_at IS NOT NULL
       AND dispatched_at < v_threshold
-    RETURNING id
+    RETURNING id, driver_id
   )
-  SELECT count(*) INTO v_expired_count FROM expired;
+  SELECT
+    COALESCE(array_agg(id), ARRAY[]::uuid[]),
+    COALESCE(array_agg(driver_id) FILTER (WHERE driver_id IS NOT NULL), ARRAY[]::uuid[])
+  INTO v_expired_ids, v_released_driver_ids
+  FROM expired_rides;
 
-  UPDATE public.corridas
-  SET motorista_id = NULL,
-      driver_id = NULL,
-      status = 'PENDENTE',
-      dispatch_status = 'EXPIRED',
-      updated_at = v_now
-  WHERE dispatch_status = 'ASSIGNED_PENDING_CONFIRMATION'
-    AND updated_at < v_threshold;
+  v_expired_count := COALESCE(array_length(v_expired_ids, 1), 0);
+
+  -- Sincroniza public.corridas ESTRITAMENTE pelos mesmos IDs atualizados em rides
+  IF v_expired_count > 0 THEN
+    UPDATE public.corridas
+    SET motorista_id = NULL,
+        driver_id = NULL,
+        status = 'PENDENTE',
+        dispatch_status = 'EXPIRED',
+        updated_at = v_now
+    WHERE id = ANY(v_expired_ids);
+
+    -- Libera com segurança os motoristas que ficaram sem corridas ativas (preserva OFFLINE)
+    IF array_length(v_released_driver_ids, 1) > 0 THEN
+      UPDATE public.motoristas m
+      SET work_status = CASE WHEN m.work_status = 'BUSY' THEN 'ONLINE' ELSE m.work_status END,
+          status_operacional = CASE WHEN m.status_operacional = 'EM_CORRIDA' THEN 'DISPONIVEL' ELSE m.status_operacional END,
+          updated_at = v_now
+      WHERE m.id = ANY(v_released_driver_ids)
+        AND m.work_status <> 'OFFLINE'
+        AND NOT EXISTS (
+          SELECT 1 FROM public.rides r
+          WHERE r.driver_id = m.id
+            AND (
+              r.status::text IN ('ACCEPTED', 'ARRIVED', 'IN_PROGRESS')
+              OR r.dispatch_status = 'ASSIGNED_PENDING_CONFIRMATION'
+            )
+        );
+    END IF;
+  END IF;
 
   RETURN jsonb_build_object(
     'success', true,
     'expired_count', v_expired_count,
+    'expired_ride_ids', v_expired_ids,
     'timeout_minutes', p_timeout_minutes
   );
 END;
