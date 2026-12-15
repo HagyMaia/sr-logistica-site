@@ -15,6 +15,9 @@
 
     <!-- Estilos exclusivos do admin -->
     <link rel="stylesheet" href="admin-styles.css">
+
+    <!-- Leaflet Map CSS (Livre e sem chaves de API pagas) -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
 </head>
 
 <body>
@@ -110,6 +113,13 @@
                         <i class="fas fa-building"></i>
                         <span>Empresas Conveniadas</span>
                         <b id="nav-companies-count">0</b>
+                    </a>
+
+                    <span class="nav-caption">Operação em Tempo Real</span>
+                    <a href="#dispatch" class="side-link" data-view="dispatch">
+                        <i class="fas fa-tower-broadcast"></i>
+                        <span>Central de Despacho</span>
+                        <b id="nav-dispatch-active-count" style="background:var(--green); color:#fff; padding:2px 7px; border-radius:10px; font-size:10.5px; display:none;">0</b>
                     </a>
 
                     <span class="nav-caption">Gestão & Financeiro</span>
@@ -542,6 +552,91 @@
                     </section>
                 </div>
 
+                <!-- Central de Despacho & Agendamento Operacional -->
+                <div class="view" id="view-dispatch">
+                    <div class="page-heading">
+                        <div>
+                            <span class="eyebrow">Operação em Tempo Real & Frota</span>
+                            <h2>Central de Despacho & Agendamento</h2>
+                            <p>Atribuição manual, distribuição inteligente por proximidade e agendamento futuro de corridas.</p>
+                        </div>
+                        <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                            <button type="button" class="btn btn-secondary" id="btn-toggle-dispatch-map">
+                                <i class="fas fa-map-location-dot"></i> <span id="btn-toggle-map-text">Ver Mapa da Frota</span>
+                            </button>
+                            <button type="button" class="btn btn-secondary" id="btn-refresh-dispatch">
+                                <i class="fas fa-rotate"></i> Atualizar
+                            </button>
+                            <button type="button" class="btn btn-primary" id="btn-open-new-dispatch" style="width:auto;">
+                                <i class="fas fa-plus"></i> Novo Despacho / Agendamento
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- 4 Cards Indicadores Operacionais de Despacho -->
+                    <div class="metric-grid-4">
+                        <article class="metric-card">
+                            <span class="metric-label">Em Busca de Motorista</span>
+                            <strong id="kpi-dispatch-searching" style="color:var(--amber);">0</strong>
+                            <span class="metric-note warning"><i class="fas fa-spinner fa-spin"></i> Aguardando condutor</span>
+                        </article>
+                        <article class="metric-card">
+                            <span class="metric-label">Atribuídas / A Caminho</span>
+                            <strong id="kpi-dispatch-assigned" style="color:var(--brand);">0</strong>
+                            <span class="metric-note" style="color:var(--brand);"><i class="fas fa-car"></i> Despachadas</span>
+                        </article>
+                        <article class="metric-card">
+                            <span class="metric-label">Em Viagem / Ativas</span>
+                            <strong id="kpi-dispatch-active" style="color:var(--green);">0</strong>
+                            <span class="metric-note positive"><i class="fas fa-route"></i> Em andamento</span>
+                        </article>
+                        <article class="metric-card">
+                            <span class="metric-label">Agendamentos Futuros</span>
+                            <strong id="kpi-dispatch-scheduled" style="color:#6366f1;">0</strong>
+                            <span class="metric-note" style="color:#6366f1;"><i class="fas fa-calendar-check"></i> Reservas confirmadas</span>
+                        </article>
+                    </div>
+
+                    <!-- Painel do Mapa Operacional (Leaflet / OpenStreetMap) -->
+                    <section class="panel hidden" id="dispatch-map-container" style="margin-bottom:18px; padding:18px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
+                            <strong style="font-size:12px; text-transform:uppercase; font-family:'DM Mono', monospace; color:var(--ink);">
+                                <i class="fas fa-map-marked-alt" style="color:var(--green); margin-right:6px;"></i> Monitoramento Geográfico · Manaus / AM
+                            </strong>
+                            <div style="font-size:11px; color:var(--ink-soft); display:flex; gap:14px; align-items:center;">
+                                <span><i class="fas fa-circle" style="color:#10b981; font-size:9px;"></i> Motorista Online</span>
+                                <span><i class="fas fa-circle" style="color:#f59e0b; font-size:9px;"></i> Embarque / Origem</span>
+                                <span><i class="fas fa-circle" style="color:#ef4444; font-size:9px;"></i> Destino</span>
+                            </div>
+                        </div>
+                        <div id="dispatch-map" style="height:440px; width:100%; border-radius:10px; border:1px solid var(--line); background:#f1f5f9; z-index:1;"></div>
+                    </section>
+
+                    <!-- Painel de Filtros e Busca de Corridas Operacionais -->
+                    <section class="panel" style="margin-bottom:18px; padding:18px 22px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; border-bottom:1px solid var(--line); padding-bottom:10px; flex-wrap:wrap; gap:10px;">
+                            <!-- Tabs de Status de Despacho -->
+                            <div class="tabs" style="gap:10px; border-bottom:0;" id="dispatch-status-tabs">
+                                <button type="button" class="tab active" data-dispatch-status="ACTIVE">Operação Ativa</button>
+                                <button type="button" class="tab" data-dispatch-status="SEARCHING">Em Busca</button>
+                                <button type="button" class="tab" data-dispatch-status="ASSIGNED">Atribuídas</button>
+                                <button type="button" class="tab" data-dispatch-status="SCHEDULED">Agendadas</button>
+                                <button type="button" class="tab" data-dispatch-status="ALL">Todas as Viagens</button>
+                            </div>
+
+                            <!-- Campo de Busca em Tempo Real -->
+                            <div style="min-width:260px; max-width:380px; flex:1;">
+                                <input type="search" id="dispatch-search-input" placeholder="Buscar por código, passageiro, motorista ou endereço..." style="width:100%; padding:8px 12px; font-size:12px; border-radius:8px; border:1px solid var(--line);">
+                            </div>
+                        </div>
+
+                        <!-- Grid de Cards de Corridas para Despacho -->
+                        <div id="dispatch-board-container" class="dispatch-cards-grid">
+                            <p class="loading-state">Carregando central de despacho...</p>
+                        </div>
+                    </section>
+                </div>
+
                 <!-- 7. Relatórios de Corridas e Faturamento Quinzenal / Mensal -->
                 <div class="view" id="view-reports">
                     <div class="page-heading">
@@ -882,7 +977,167 @@
         </div>
     </div>
 
-    <!-- Modal de Cadastro / Edição de Motorista -->
+    <!-- Modal de Despacho & Atribuição de Motorista -->
+    <div id="dispatch-assign-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="dispatch-assign-modal-title">
+        <div class="modal-card" style="max-width:760px; max-height:92vh; overflow-y:auto;">
+            <button id="close-dispatch-assign-modal" class="modal-close-btn" aria-label="Fechar modal">
+                <i class="fas fa-xmark"></i>
+            </button>
+            <div class="eyebrow" style="margin-bottom:4px;">
+                <i class="fas fa-tower-broadcast"></i> Despacho Operacional Inteligente
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; border-bottom:1px solid var(--line); padding-bottom:10px;">
+                <div>
+                    <h2 id="dispatch-assign-modal-title" style="margin:0; font-size:20px;">Atribuir Motorista à Corrida</h2>
+                    <span id="dispatch-assign-ride-code" style="font-family:'DM Mono', monospace; font-size:12px; color:var(--brand); font-weight:700;"></span>
+                </div>
+                <span id="dispatch-assign-current-status" class="status-badge pending">EM BUSCA</span>
+            </div>
+
+            <!-- Resumo da Corrida Selecionada -->
+            <div id="dispatch-assign-ride-summary" style="background:var(--bg-soft, #f8fafc); border-radius:8px; padding:12px; font-size:12px; margin-bottom:16px;">
+                <!-- Preenchido via JavaScript -->
+            </div>
+
+            <!-- Modalidades de Despacho -->
+            <div style="margin-bottom:16px;">
+                <label style="font-size:12px; font-weight:700; display:block; margin-bottom:8px;">Modalidade de Despacho:</label>
+                <div class="tabs" style="gap:10px; border-bottom:0;" id="dispatch-mode-tabs">
+                    <button type="button" class="tab active" data-mode="MANUAL"><i class="fas fa-hand-pointer"></i> Atribuição Manual</button>
+                    <button type="button" class="tab" data-mode="AUTO"><i class="fas fa-bolt"></i> Distribuição Automática</button>
+                    <button type="button" class="tab" data-mode="SCHEDULED"><i class="fas fa-calendar-days"></i> Agendamento Futuro</button>
+                </div>
+            </div>
+
+            <!-- Campo Data/Hora para Agendamento Futuro -->
+            <div id="dispatch-schedule-field-wrap" class="form-group hidden" style="margin-bottom:16px; background:#eef2ff; padding:12px; border-radius:8px; border:1px solid #c7d2fe;">
+                <label for="dispatch-schedule-datetime" style="font-size:12px; font-weight:700; color:#3730a3;"><i class="fas fa-clock"></i> Data e Horário Previsto do Embarque *</label>
+                <input type="datetime-local" id="dispatch-schedule-datetime" style="padding:8px 12px; font-size:13px; border-radius:6px; border:1px solid #a5b4fc; background:#fff;">
+                <small style="display:block; margin-top:4px; color:#4f46e5; font-size:11px;">O sistema verifica automaticamente se o motorista possui outro agendamento conflitante no intervalo de ±45 minutos.</small>
+            </div>
+
+            <!-- Campo Justificativa de Reatribuição (se a corrida já possuir motorista) -->
+            <div id="dispatch-reassign-reason-wrap" class="form-group hidden" style="margin-bottom:16px; background:#fff1f2; padding:12px; border-radius:8px; border:1px solid #fecdd3;">
+                <label for="dispatch-reassign-reason" style="font-size:12px; font-weight:700; color:#be123c;"><i class="fas fa-triangle-exclamation"></i> Justificativa Obrigatória de Reatribuição *</label>
+                <input type="text" id="dispatch-reassign-reason" placeholder="Informe o motivo da substituição do motorista para registro de auditoria..." style="padding:8px 12px; font-size:12px; border-radius:6px; border:1px solid #fda4af; background:#fff; width:100%;">
+            </div>
+
+            <!-- Seletor e Lista de Motoristas Elegíveis Ordenados por Proximidade -->
+            <div style="margin-bottom:12px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:6px;">
+                    <label style="font-size:12px; font-weight:700;">Motoristas Elegíveis (Ordenados pela Proximidade do Embarque):</label>
+                    <input type="text" id="dispatch-driver-search" placeholder="Filtrar por nome, veículo ou placa..." style="padding:6px 10px; font-size:11.5px; border-radius:6px; border:1px solid var(--line); min-width:220px;">
+                </div>
+
+                <div id="dispatch-drivers-list" style="max-height:280px; overflow-y:auto; border:1px solid var(--line); border-radius:8px; padding:8px;">
+                    <p class="loading-state">Calculando distâncias e localizações dos motoristas...</p>
+                </div>
+            </div>
+
+            <!-- Mensagem de Feedback do Modal -->
+            <div id="dispatch-assign-feedback" class="feedback-msg" style="margin-bottom:12px;" aria-live="polite"></div>
+
+            <!-- Ações do Modal -->
+            <div class="form-actions" style="display:flex; justify-content:flex-end; gap:10px; border-top:1px solid var(--line); padding-top:14px;">
+                <button type="button" class="btn btn-secondary" id="btn-cancel-dispatch-assign" style="width:auto;">
+                    Cancelar
+                </button>
+                <button type="button" class="btn btn-primary" id="btn-confirm-dispatch-assign" style="width:auto;">
+                    <i class="fas fa-check"></i> Confirmar Despacho
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal de Criação de Nova Corrida / Agendamento Administrativo -->
+    <div id="new-dispatch-ride-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="new-dispatch-modal-title">
+        <div class="modal-card" style="max-width:680px; max-height:92vh; overflow-y:auto;">
+            <button id="close-new-dispatch-modal" class="modal-close-btn" aria-label="Fechar modal">
+                <i class="fas fa-xmark"></i>
+            </button>
+            <div class="eyebrow" style="margin-bottom:4px;">
+                <i class="fas fa-calendar-plus"></i> Central de Despacho
+            </div>
+            <h2 id="new-dispatch-modal-title" style="margin:0 0 4px; font-size:22px;">Nova Corrida / Agendamento</h2>
+            <p style="color:var(--ink-soft); font-size:12px; margin:0 0 16px;">Lance uma corrida administrativa para passageiro cadastrado ou solicitação corporativa direta.</p>
+
+            <form id="new-dispatch-form">
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px;">
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label for="new-ride-passenger-select">Passageiro Cadastrado *</label>
+                        <select id="new-ride-passenger-select" required style="padding:8px 10px; font-size:12px;">
+                            <option value="">Selecione um passageiro...</option>
+                        </select>
+                    </div>
+
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label for="new-ride-payment-method">Forma de Faturamento *</label>
+                        <select id="new-ride-payment-method" required style="padding:8px 10px; font-size:12px;">
+                            <option value="Voucher Corporativo" selected>Voucher Corporativo (Faturado)</option>
+                            <option value="PIX Direto">PIX Direto</option>
+                            <option value="Dinheiro">Dinheiro</option>
+                            <option value="Cartão">Cartão</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="form-group" style="margin-bottom:12px;">
+                    <label for="new-ride-origin">Endereço de Embarque (Origem) *</label>
+                    <input type="text" id="new-ride-origin" required placeholder="Ex: Av. André Araújo, 1234 - Aleixo, Manaus - AM">
+                </div>
+
+                <div class="form-group" style="margin-bottom:12px;">
+                    <label for="new-ride-destination">Endereço de Desembarque (Destino) *</label>
+                    <input type="text" id="new-ride-destination" required placeholder="Ex: Distrito Industrial I, Manaus - AM">
+                </div>
+
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px;">
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label for="new-ride-fare">Valor Estimado (R$) *</label>
+                        <input type="number" id="new-ride-fare" step="0.50" min="5" value="35.00" required>
+                    </div>
+
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label for="new-ride-distance">Distância Estimada (km)</label>
+                        <input type="number" id="new-ride-distance" step="0.1" min="0.5" value="8.5">
+                    </div>
+                </div>
+
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:14px;">
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label for="new-ride-type">Tipo de Despacho *</label>
+                        <select id="new-ride-type" style="padding:8px 10px; font-size:12px;">
+                            <option value="IMMEDIATE" selected>Imediato (Atribuir / Buscar agora)</option>
+                            <option value="SCHEDULED">Agendamento Futuro</option>
+                        </select>
+                    </div>
+
+                    <div class="form-group hidden" id="new-ride-datetime-wrap" style="margin-bottom:0;">
+                        <label for="new-ride-datetime">Data e Hora do Agendamento *</label>
+                        <input type="datetime-local" id="new-ride-datetime" style="padding:7px 10px; font-size:12px;">
+                    </div>
+                </div>
+
+                <div class="form-group" style="margin-bottom:16px;">
+                    <label for="new-ride-driver-select">Atribuição Prévia de Motorista (Opcional)</label>
+                    <select id="new-ride-driver-select" style="padding:8px 10px; font-size:12px;">
+                        <option value="">Deixar em busca (Distribuição Automática / Posterior)</option>
+                    </select>
+                </div>
+
+                <div id="new-dispatch-feedback" class="feedback-msg" style="margin-bottom:12px;" aria-live="polite"></div>
+
+                <div class="form-actions" style="display:flex; justify-content:flex-end; gap:10px; border-top:1px solid var(--line); padding-top:14px;">
+                    <button type="button" class="btn btn-secondary" id="btn-cancel-new-dispatch" style="width:auto;">
+                        Cancelar
+                    </button>
+                    <button type="submit" class="btn btn-primary" id="btn-submit-new-dispatch" style="width:auto;">
+                        <i class="fas fa-paper-plane"></i> Criar e Despachar Corrida
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
     <div id="driver-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="driver-modal-title">
         <div class="modal-card" style="max-width:620px;">
             <button id="close-driver-modal" class="modal-close-btn" aria-label="Fechar modal">
@@ -1302,6 +1557,8 @@
     <!-- Supabase JS SDK v2 -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="supabase-config.js"></script>
+    <!-- Leaflet Map JS (Livre e sem chaves de API pagas) -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
     <!-- Script exclusivo do admin -->
     <script src="admin-script.js"></script>
 </body>

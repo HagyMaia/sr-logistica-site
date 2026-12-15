@@ -98,6 +98,22 @@ function setupRealtimeSubscriptions() {
           loadSolicitacoes();
         }
       )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "rides" },
+        () => {
+          loadDispatchRides();
+          loadCorridas();
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "corridas" },
+        () => {
+          loadDispatchRides();
+          loadCorridas();
+        }
+      )
       .subscribe();
   } catch (err) {
     console.warn("Aviso ao inicializar Realtime sync:", err);
@@ -107,6 +123,7 @@ function setupRealtimeSubscriptions() {
 // Inicialização unificada e segura do painel administrativo
 function initAdmin() {
   setupNavigation();
+  setupDispatchModule();
   setupPasswordToggles();
   setupLoginForm();
   setupForgotPasswordModal();
@@ -1144,6 +1161,7 @@ function switchView(viewId) {
       drivers: "Motoristas Cadastrados",
       companies: "Empresas Conveniadas & Corporativo",
       reports: "Relatórios de Corridas & Faturamento",
+      dispatch: "Central de Despacho & Agendamento Operacional",
       posts: "Comunicados",
       security: "Segurança",
     };
@@ -1156,6 +1174,8 @@ function switchView(viewId) {
     loadCorridasReports();
   } else if (viewId === "companies") {
     loadEmpresas();
+  } else if (viewId === "dispatch") {
+    loadDispatchRides();
   }
 
   // Fecha o menu mobile ao navegar
@@ -5651,5 +5671,1135 @@ function exportReportsCSV() {
   link.click();
   document.body.removeChild(link);
 }
+
+// ==============================================================================
+// CENTRAL DE DESPACHO INTELIGENTE, AGENDAMENTO OPERACIONAL E MAPA DE FROTA
+// ==============================================================================
+
+let currentDispatchStatus = "ACTIVE";
+let dispatchSearchQuery = "";
+let dispatchRidesCache = [];
+let selectedDispatchRideId = null;
+let selectedDriverIdForDispatch = null;
+let currentDispatchMode = "MANUAL";
+let dispatchMap = null;
+let dispatchMapMarkers = [];
+
+// Coordenadas centrais de Manaus / AM
+const MANAUS_CENTER_COORDS = { lat: -3.119028, lng: -60.021731 };
+
+/**
+ * Cálculo preciso de distância geodésica pela fórmula de Haversine
+ */
+function calculateHaversineDistance(lat1, lon1, lat2, lon2) {
+  if (lat1 == null || lon1 == null || lat2 == null || lon2 == null) return null;
+  const numLat1 = Number(lat1);
+  const numLon1 = Number(lon1);
+  const numLat2 = Number(lat2);
+  const numLon2 = Number(lon2);
+  if (isNaN(numLat1) || isNaN(numLon1) || isNaN(numLat2) || isNaN(numLon2)) return null;
+
+  const R = 6371; // Raio médio da Terra em km
+  const dLat = ((numLat2 - numLat1) * Math.PI) / 180;
+  const dLon = ((numLon2 - numLon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((numLat1 * Math.PI) / 180) *
+      Math.cos((numLat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+}
+
+/**
+ * Estimativa de tempo de chegada (ETA) baseada na malha viária urbana de Manaus
+ */
+function calculateETA(straightDistanceKm) {
+  if (straightDistanceKm == null) return null;
+  // Fator empírico urbano: malha viária ~ 1.32x da linha reta, velocidade média ~ 26 km/h
+  const estimatedRouteKm = straightDistanceKm * 1.32;
+  const travelMinutes = Math.round((estimatedRouteKm / 26) * 60) + 2;
+  return {
+    routeKm: estimatedRouteKm,
+    minutes: Math.max(3, travelMinutes),
+  };
+}
+
+/**
+ * Inicialização e ligação de eventos da Central de Despacho
+ */
+function setupDispatchModule() {
+  // Tabs de Status
+  const statusTabs = document.querySelectorAll("#dispatch-status-tabs .tab");
+  statusTabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      statusTabs.forEach((t) => t.classList.remove("active"));
+      tab.classList.add("active");
+      currentDispatchStatus = tab.getAttribute("data-dispatch-status") || "ACTIVE";
+      renderDispatchBoard();
+    });
+  });
+
+  // Campo de Busca
+  const searchInput = document.getElementById("dispatch-search-input");
+  searchInput?.addEventListener("input", (e) => {
+    dispatchSearchQuery = e.target.value.toLowerCase().trim();
+    renderDispatchBoard();
+  });
+
+  // Botão de Alternar Mapa
+  const toggleMapBtn = document.getElementById("btn-toggle-dispatch-map");
+  const mapContainer = document.getElementById("dispatch-map-container");
+  const toggleMapText = document.getElementById("btn-toggle-map-text");
+  toggleMapBtn?.addEventListener("click", () => {
+    if (!mapContainer) return;
+    const isHidden = mapContainer.classList.contains("hidden");
+    if (isHidden) {
+      mapContainer.classList.remove("hidden");
+      if (toggleMapText) toggleMapText.textContent = "Ocultar Mapa";
+      setTimeout(() => {
+        initOrUpdateDispatchMap();
+      }, 100);
+    } else {
+      mapContainer.classList.add("hidden");
+      if (toggleMapText) toggleMapText.textContent = "Ver Mapa da Frota";
+    }
+  });
+
+  // Botão de Atualização
+  const refreshBtn = document.getElementById("btn-refresh-dispatch");
+  refreshBtn?.addEventListener("click", () => {
+    refreshBtn.innerHTML = '<i class="fas fa-rotate fa-spin"></i> Atualizando...';
+    loadDispatchRides().finally(() => {
+      refreshBtn.innerHTML = '<i class="fas fa-rotate"></i> Atualizar';
+    });
+  });
+
+  // Modal de Despacho e Atribuição
+  const assignModal = document.getElementById("dispatch-assign-modal");
+  const closeAssignModalBtn = document.getElementById("close-dispatch-assign-modal");
+  const cancelAssignBtn = document.getElementById("btn-cancel-dispatch-assign");
+  const confirmAssignBtn = document.getElementById("btn-confirm-dispatch-assign");
+
+  const closeAssignModal = () => {
+    assignModal?.classList.add("hidden");
+    selectedDispatchRideId = null;
+    selectedDriverIdForDispatch = null;
+  };
+
+  closeAssignModalBtn?.addEventListener("click", closeAssignModal);
+  cancelAssignBtn?.addEventListener("click", closeAssignModal);
+  assignModal?.addEventListener("click", (e) => {
+    if (e.target === assignModal) closeAssignModal();
+  });
+
+  // Tabs de Modalidade no Modal
+  const modeTabs = document.querySelectorAll("#dispatch-mode-tabs .tab");
+  const scheduleFieldWrap = document.getElementById("dispatch-schedule-field-wrap");
+  modeTabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      modeTabs.forEach((t) => t.classList.remove("active"));
+      tab.classList.add("active");
+      currentDispatchMode = tab.getAttribute("data-mode") || "MANUAL";
+
+      if (currentDispatchMode === "SCHEDULED") {
+        scheduleFieldWrap?.classList.remove("hidden");
+      } else {
+        scheduleFieldWrap?.classList.add("hidden");
+      }
+
+      if (currentDispatchMode === "AUTO") {
+        autoSelectClosestDriver();
+      }
+    });
+  });
+
+  // Busca de Motorista no Modal
+  const driverSearchInput = document.getElementById("dispatch-driver-search");
+  driverSearchInput?.addEventListener("input", () => {
+    filterDriversInDispatchModal();
+  });
+
+  // Confirmar Despacho / Atribuição
+  confirmAssignBtn?.addEventListener("click", () => {
+    confirmDispatchAssignment();
+  });
+
+  // Modal de Nova Corrida / Agendamento
+  const newRideModal = document.getElementById("new-dispatch-ride-modal");
+  const openNewRideBtn = document.getElementById("btn-open-new-dispatch");
+  const closeNewRideBtn = document.getElementById("close-new-dispatch-modal");
+  const cancelNewRideBtn = document.getElementById("btn-cancel-new-dispatch");
+  const newRideForm = document.getElementById("new-dispatch-form");
+  const newRideTypeSelect = document.getElementById("new-ride-type");
+  const newRideDatetimeWrap = document.getElementById("new-ride-datetime-wrap");
+
+  const closeNewRideModal = () => {
+    newRideModal?.classList.add("hidden");
+    newRideForm?.reset();
+  };
+
+  openNewRideBtn?.addEventListener("click", () => {
+    openNewDispatchModal();
+  });
+
+  closeNewRideBtn?.addEventListener("click", closeNewRideModal);
+  cancelNewRideBtn?.addEventListener("click", closeNewRideModal);
+  newRideModal?.addEventListener("click", (e) => {
+    if (e.target === newRideModal) closeNewRideModal();
+  });
+
+  newRideTypeSelect?.addEventListener("change", (e) => {
+    if (e.target.value === "SCHEDULED") {
+      newRideDatetimeWrap?.classList.remove("hidden");
+      document.getElementById("new-ride-datetime")?.setAttribute("required", "required");
+    } else {
+      newRideDatetimeWrap?.classList.add("hidden");
+      document.getElementById("new-ride-datetime")?.removeAttribute("required");
+    }
+  });
+
+  newRideForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    submitNewDispatchRide();
+  });
+}
+
+/**
+ * Carrega corridas e estado operacional de despacho
+ */
+async function loadDispatchRides() {
+  const container = document.getElementById("dispatch-board-container");
+  if (container && dispatchRidesCache.length === 0) {
+    container.innerHTML = '<p class="loading-state"><i class="fas fa-spinner fa-spin"></i> Sincronizando Central de Despacho...</p>';
+  }
+
+  // Garante que a lista de motoristas e passageiros esteja carregada
+  if (motoristasCache.length === 0 && typeof loadMotoristas === "function") {
+    await loadMotoristas();
+  }
+  if (passageirosCache.length === 0 && typeof loadPassageiros === "function") {
+    await loadPassageiros();
+  }
+
+  try {
+    let raw = [];
+    if (supabaseClient) {
+      const { data: ridesData, error: ridesErr } = await supabaseClient
+        .from("rides")
+        .select("*")
+        .order("created_at", { ascending: false });
+
+      if (!ridesErr && ridesData && ridesData.length > 0) {
+        raw = ridesData;
+      } else {
+        const { data: corridasData } = await supabaseClient
+          .from("corridas")
+          .select("*")
+          .order("created_at", { ascending: false });
+        raw = corridasData || [];
+      }
+    }
+
+    // Mapeamento de apoio
+    const driverMap = {};
+    motoristasCache.forEach((m) => {
+      const vehicleDesc = [
+        m.marca_veiculo,
+        m.modelo_veiculo,
+        m.cor_veiculo ? `(${m.cor_veiculo})` : "",
+        m.placa_veiculo ? `• Placa: ${m.placa_veiculo}` : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+
+      driverMap[m.id] = {
+        id: m.id,
+        name: m.nome_social || m.nome || m.nome_completo || "Motorista SR",
+        phone: m.telefone || m.whatsapp || "",
+        vehicle: vehicleDesc || "Veículo SR Padrão",
+        plate: m.placa_veiculo || "—",
+        category: m.categoria || (m.categoria_tipo === "empresa" ? "Empresa" : "Particular"),
+        status: m.status || "Pendente",
+        is_online: m.is_online === true || m.status_online === "ONLINE" || m.status_operacional === "DISPONIVEL",
+        latitude: m.latitude || m.lat || null,
+        longitude: m.longitude || m.lng || null,
+        last_location_at: m.last_location_at || null,
+        work_status: m.work_status || "AVAILABLE",
+      };
+    });
+
+    const passMap = {};
+    passageirosCache.forEach((p) => {
+      passMap[p.id] = {
+        name: p.nome_social || p.nome || p.nome_completo || "Passageiro",
+        company: p.empresa || p.company || p.empresa_cliente || "SR Convênio",
+        phone: p.telefone || p.whatsapp || "",
+        email: p.email || "",
+      };
+    });
+
+    dispatchRidesCache = raw.map((r) => {
+      const pInfo = passMap[r.passenger_id] || {};
+      const dInfo = driverMap[r.driver_id || r.motorista_id] || {};
+
+      const pickupLat = r.pickup_lat || r.pickup_latitude || MANAUS_CENTER_COORDS.lat;
+      const pickupLng = r.pickup_lng || r.pickup_longitude || MANAUS_CENTER_COORDS.lng;
+      const dropoffLat = r.dropoff_lat || r.dropoff_latitude || MANAUS_CENTER_COORDS.lat;
+      const dropoffLng = r.dropoff_lng || r.dropoff_longitude || MANAUS_CENTER_COORDS.lng;
+
+      return {
+        id: r.id,
+        code: `#SR-${String(r.id).replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+        created_at: r.created_at || new Date().toISOString(),
+        scheduled_for: r.scheduled_for || null,
+        dispatch_mode: r.dispatch_mode || "MANUAL",
+        reassignment_reason: r.reassignment_reason || null,
+        passenger_id: r.passenger_id,
+        passenger_name: r.passenger_name || pInfo.name || "Passageiro SR",
+        company: r.company || pInfo.company || "SR Convênio",
+        passenger_phone: r.passenger_phone || pInfo.phone || "",
+        pickup_address: r.pickup_address || "Manaus / AM",
+        pickup_lat: pickupLat,
+        pickup_lng: pickupLng,
+        dropoff_address: r.dropoff_address || "Manaus / AM",
+        dropoff_lat: dropoffLat,
+        dropoff_lng: dropoffLng,
+        fare_amount: Number(r.fare_amount || r.valor) || 0,
+        distance_km: Number(r.distance_km || r.distancia_km) || 0,
+        status: String(r.status || "SEARCHING").toUpperCase(),
+        payment_method: r.payment_method || "Voucher Corporativo",
+        driver_id: r.driver_id || r.motorista_id || null,
+        driver_name: r.driver_name || dInfo.name || null,
+        driver_phone: r.driver_phone || dInfo.phone || null,
+        driver_vehicle: r.driver_vehicle || dInfo.vehicle || null,
+        driver_info: dInfo.id ? dInfo : null,
+      };
+    });
+  } catch (err) {
+    console.error("Erro ao carregar corridas na Central de Despacho:", err);
+  }
+
+  updateDispatchMetrics();
+  renderDispatchBoard();
+  initOrUpdateDispatchMap();
+}
+
+/**
+ * Atualiza os 4 contadores de KPIs da Central de Despacho
+ */
+function updateDispatchMetrics() {
+  const searchingCount = dispatchRidesCache.filter((r) =>
+    ["SEARCHING", "PENDENTE"].includes(r.status)
+  ).length;
+
+  const assignedCount = dispatchRidesCache.filter((r) =>
+    ["ACCEPTED", "ACEITA", "ASSIGNED", "ARRIVED"].includes(r.status)
+  ).length;
+
+  const activeCount = dispatchRidesCache.filter((r) =>
+    ["IN_PROGRESS", "EM_ANDAMENTO"].includes(r.status)
+  ).length;
+
+  const scheduledCount = dispatchRidesCache.filter(
+    (r) => r.scheduled_for && !["COMPLETED", "FINALIZADA", "CANCELLED", "CANCELADA"].includes(r.status)
+  ).length;
+
+  const kpiSearching = document.getElementById("kpi-dispatch-searching");
+  const kpiAssigned = document.getElementById("kpi-dispatch-assigned");
+  const kpiActive = document.getElementById("kpi-dispatch-active");
+  const kpiScheduled = document.getElementById("kpi-dispatch-scheduled");
+  const navBadge = document.getElementById("nav-dispatch-active-count");
+
+  if (kpiSearching) kpiSearching.textContent = String(searchingCount);
+  if (kpiAssigned) kpiAssigned.textContent = String(assignedCount);
+  if (kpiActive) kpiActive.textContent = String(activeCount);
+  if (kpiScheduled) kpiScheduled.textContent = String(scheduledCount);
+
+  const totalActiveOps = searchingCount + assignedCount + activeCount + scheduledCount;
+  if (navBadge) {
+    navBadge.textContent = String(totalActiveOps);
+    navBadge.style.display = totalActiveOps > 0 ? "inline-block" : "none";
+  }
+}
+
+/**
+ * Renderiza o mural operacional de cards de despacho
+ */
+function renderDispatchBoard() {
+  const container = document.getElementById("dispatch-board-container");
+  if (!container) return;
+
+  let filtered = dispatchRidesCache;
+
+  // Filtro por Tab de Status
+  if (currentDispatchStatus === "ACTIVE") {
+    filtered = filtered.filter(
+      (r) =>
+        ["SEARCHING", "PENDENTE", "ACCEPTED", "ACEITA", "ASSIGNED", "ARRIVED", "IN_PROGRESS", "EM_ANDAMENTO"].includes(
+          r.status
+        ) || r.scheduled_for != null
+    );
+  } else if (currentDispatchStatus === "SEARCHING") {
+    filtered = filtered.filter((r) => ["SEARCHING", "PENDENTE"].includes(r.status));
+  } else if (currentDispatchStatus === "ASSIGNED") {
+    filtered = filtered.filter((r) =>
+      ["ACCEPTED", "ACEITA", "ASSIGNED", "ARRIVED"].includes(r.status)
+    );
+  } else if (currentDispatchStatus === "SCHEDULED") {
+    filtered = filtered.filter((r) => r.scheduled_for != null);
+  }
+
+  // Filtro de Busca Textual
+  if (dispatchSearchQuery) {
+    filtered = filtered.filter((r) => {
+      const target = [
+        r.code,
+        r.passenger_name,
+        r.company,
+        r.driver_name,
+        r.pickup_address,
+        r.dropoff_address,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return target.includes(dispatchSearchQuery);
+    });
+  }
+
+  if (filtered.length === 0) {
+    container.innerHTML = `
+      <div style="grid-column: 1 / -1; text-align: center; padding: 40px 20px; background: var(--surface); border: 1px dashed var(--line); border-radius: 12px;">
+        <i class="fas fa-route" style="font-size: 32px; color: var(--muted); margin-bottom: 12px; display: block;"></i>
+        <strong style="font-size: 15px; color: var(--ink);">Nenhuma corrida operacional nesta visualização</strong>
+        <p style="font-size: 12px; color: var(--ink-soft); margin-top: 4px;">Clique em "+ Novo Despacho / Agendamento" para lançar um atendimento manual ou corporativo.</p>
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = filtered
+    .map((r) => {
+      const isSearching = ["SEARCHING", "PENDENTE"].includes(r.status);
+      const isAssigned = ["ACCEPTED", "ACEITA", "ASSIGNED", "ARRIVED"].includes(r.status);
+      const isInProgress = ["IN_PROGRESS", "EM_ANDAMENTO"].includes(r.status);
+      const isScheduled = Boolean(r.scheduled_for);
+
+      let statusBadgeHtml = "";
+      if (isSearching) {
+        statusBadgeHtml = `<span class="status-badge pending" style="animation: pulseBadge 1.8s infinite;"><i class="fas fa-spinner fa-spin"></i> EM BUSCA</span>`;
+      } else if (isScheduled && isAssigned) {
+        statusBadgeHtml = `<span class="status-badge" style="background:#eef2ff; color:#4338ca; border:1px solid #c7d2fe;"><i class="fas fa-calendar-check"></i> AGENDADA (${new Date(r.scheduled_for).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })})</span>`;
+      } else if (isAssigned) {
+        statusBadgeHtml = `<span class="status-badge" style="background:#ecfdf5; color:#065f46; border:1px solid #a7f3d0;"><i class="fas fa-car-side"></i> ATRIBUÍDA</span>`;
+      } else if (isInProgress) {
+        statusBadgeHtml = `<span class="status-badge approved"><i class="fas fa-location-arrow"></i> EM VIAGEM</span>`;
+      } else {
+        statusBadgeHtml = `<span class="status-badge">${r.status}</span>`;
+      }
+
+      const driverBox = r.driver_name
+        ? `
+        <div class="driver-assigned-box">
+          <div style="width:36px; height:36px; border-radius:50%; background:var(--green); color:#fff; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:14px;">
+            <i class="fas fa-user-check"></i>
+          </div>
+          <div style="flex:1; min-width:0;">
+            <strong style="font-size:12.5px; color:#065f46; display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHTML(r.driver_name)}</strong>
+            <span style="font-size:11px; color:#047857;">${escapeHTML(r.driver_vehicle || "Veículo Homologado")}</span>
+          </div>
+          <span style="font-size:10px; background:#dcfce7; color:#15803d; font-weight:800; padding:2px 6px; border-radius:4px; text-transform:uppercase;">${escapeHTML(r.dispatch_mode || "Manual")}</span>
+        </div>
+      `
+        : `
+        <div class="driver-unassigned-box">
+          <span><i class="fas fa-triangle-exclamation"></i> Nenhum motorista atribuído</span>
+          <button type="button" class="btn btn-primary btn-assign-trigger" data-ride-id="${r.id}" style="padding:4px 10px; font-size:11px; width:auto;">
+            <i class="fas fa-bolt"></i> Despachar
+          </button>
+        </div>
+      `;
+
+      return `
+        <article class="dispatch-card" data-card-ride-id="${r.id}">
+          <div class="dispatch-card-header">
+            <div>
+              <span class="dispatch-code">${r.code}</span>
+              <div style="font-size:11px; color:var(--ink-soft); margin-top:2px;">
+                ${r.scheduled_for ? `<i class="fas fa-clock" style="color:#6366f1;"></i> Agendado para: <strong>${new Date(r.scheduled_for).toLocaleString("pt-BR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</strong>` : `Criada há ${getTimeAgoString(r.created_at)}`}
+              </div>
+            </div>
+            ${statusBadgeHtml}
+          </div>
+
+          <div>
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <strong style="font-size:13px; color:var(--ink);">${escapeHTML(r.passenger_name)}</strong>
+              <span style="font-size:11px; font-weight:700; color:var(--green);">${escapeHTML(r.company)}</span>
+            </div>
+            <span style="font-size:11px; color:var(--ink-soft);">${escapeHTML(r.passenger_phone || "Sem telefone cadastrado")}</span>
+          </div>
+
+          <div class="dispatch-route">
+            <div class="route-point">
+              <i class="fas fa-circle-dot route-dot-origin"></i>
+              <div>
+                <strong style="font-size:11px; text-transform:uppercase; color:var(--ink-soft); display:block;">Embarque</strong>
+                <span>${escapeHTML(r.pickup_address)}</span>
+              </div>
+            </div>
+            <div class="route-point">
+              <i class="fas fa-location-dot route-dot-dest"></i>
+              <div>
+                <strong style="font-size:11px; text-transform:uppercase; color:var(--ink-soft); display:block;">Desembarque</strong>
+                <span>${escapeHTML(r.dropoff_address)}</span>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px; border-top:1px dashed var(--line); padding-top:8px;">
+            <span>Tarifa: <strong style="color:var(--green);">R$ ${r.fare_amount.toFixed(2).replace(".", ",")}</strong></span>
+            <span>Distância: <strong>${r.distance_km ? r.distance_km.toFixed(1) + " km" : "—"}</strong></span>
+            <span style="font-size:11px; background:var(--bg-soft); padding:2px 6px; border-radius:4px;">${escapeHTML(r.payment_method)}</span>
+          </div>
+
+          ${driverBox}
+
+          <div style="display:flex; gap:8px; margin-top:4px;">
+            ${
+              isSearching
+                ? `
+              <button type="button" class="btn btn-primary btn-assign-trigger" data-ride-id="${r.id}" style="flex:1; padding:7px 10px; font-size:11.5px; justify-content:center;">
+                <i class="fas fa-user-plus"></i> Selecionar Motorista
+              </button>
+              <button type="button" class="btn btn-secondary btn-auto-assign-trigger" data-ride-id="${r.id}" title="Distribuição Automática por Proximidade" style="padding:7px 12px; font-size:11.5px;">
+                <i class="fas fa-bolt" style="color:var(--amber);"></i> Auto
+              </button>
+            `
+                : `
+              <button type="button" class="btn btn-secondary btn-reassign-trigger" data-ride-id="${r.id}" style="flex:1; padding:7px 10px; font-size:11.5px; justify-content:center;">
+                <i class="fas fa-arrows-rotate"></i> Reatribuir / Trocar
+              </button>
+            `
+            }
+            <button type="button" class="btn btn-secondary btn-center-map" data-ride-id="${r.id}" title="Localizar no Mapa" style="padding:7px 12px; font-size:11.5px;">
+              <i class="fas fa-crosshairs"></i>
+            </button>
+          </div>
+        </article>
+      `;
+    })
+    .join("");
+
+  // Liga eventos dos botões dos cards
+  container.querySelectorAll(".btn-assign-trigger, .btn-reassign-trigger").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const rideId = btn.getAttribute("data-ride-id");
+      openDispatchAssignModal(rideId);
+    });
+  });
+
+  container.querySelectorAll(".btn-auto-assign-trigger").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const rideId = btn.getAttribute("data-ride-id");
+      openDispatchAssignModal(rideId, "AUTO");
+    });
+  });
+
+  container.querySelectorAll(".btn-center-map").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const rideId = btn.getAttribute("data-ride-id");
+      centerMapOnRide(rideId);
+    });
+  });
+}
+
+function getTimeAgoString(dateStr) {
+  if (!dateStr) return "poucos instantes";
+  const diffMs = Date.now() - new Date(dateStr).getTime();
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 1) return "menos de 1 min";
+  if (mins < 60) return `${mins} min`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours} h`;
+  return `${Math.floor(hours / 24)} d`;
+}
+
+/**
+ * Inicialização e renderização do mapa operacional com Leaflet
+ */
+function initOrUpdateDispatchMap() {
+  const mapElement = document.getElementById("dispatch-map");
+  if (!mapElement || typeof L === "undefined") return;
+
+  if (!dispatchMap) {
+    try {
+      dispatchMap = L.map("dispatch-map").setView(
+        [MANAUS_CENTER_COORDS.lat, MANAUS_CENTER_COORDS.lng],
+        12
+      );
+
+      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+      }).addTo(dispatchMap);
+    } catch (e) {
+      console.warn("Aviso ao inicializar Leaflet map:", e);
+      return;
+    }
+  }
+
+  // Remove marcadores anteriores
+  dispatchMapMarkers.forEach((m) => dispatchMap.removeLayer(m));
+  dispatchMapMarkers = [];
+
+  // Marcadores dos Motoristas Aprovados
+  motoristasCache.forEach((d) => {
+    const lat = Number(d.latitude || d.lat);
+    const lng = Number(d.longitude || d.lng);
+    if (!lat || !lng || isNaN(lat) || isNaN(lng)) return;
+
+    const isOnline = d.is_online === true || d.status_online === "ONLINE" || d.status_operacional === "DISPONIVEL";
+    const driverName = d.nome_social || d.nome || d.nome_completo || "Motorista SR";
+    const vehicleDesc = `${d.modelo_veiculo || "Veículo"} (${d.placa_veiculo || "SR"})`;
+
+    const customIcon = L.divIcon({
+      className: "driver-map-pin",
+      html: `<div style="background:${isOnline ? "#10b981" : "#64748b"}; color:#fff; width:30px; height:30px; border-radius:50%; display:flex; align-items:center; justify-content:center; box-shadow:0 2px 6px rgba(0,0,0,0.3); border:2px solid #fff;"><i class="fas fa-car" style="font-size:12px;"></i></div>`,
+      iconSize: [30, 30],
+      iconAnchor: [15, 15],
+    });
+
+    const marker = L.marker([lat, lng], { icon: customIcon }).addTo(dispatchMap);
+    marker.bindPopup(`
+      <div style="font-family:'Manrope', sans-serif; font-size:12px; line-height:1.4;">
+        <strong style="color:#0f172a; font-size:13px;">${escapeHTML(driverName)}</strong>
+        <div style="color:#64748b; font-size:11px;">${escapeHTML(vehicleDesc)}</div>
+        <div style="margin-top:4px;">
+          <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${isOnline ? "#10b981" : "#94a3b8"}; margin-right:4px;"></span>
+          ${isOnline ? "Online e Disponível" : "Offline / Última posição"}
+        </div>
+      </div>
+    `);
+    dispatchMapMarkers.push(marker);
+  });
+
+  // Marcadores das Corridas Ativas
+  dispatchRidesCache
+    .filter((r) => ["SEARCHING", "ACCEPTED", "ARRIVED", "IN_PROGRESS"].includes(r.status))
+    .forEach((r) => {
+      const pLat = Number(r.pickup_lat);
+      const pLng = Number(r.pickup_lng);
+      if (!pLat || !pLng || isNaN(pLat) || isNaN(pLng)) return;
+
+      const pickupIcon = L.divIcon({
+        className: "ride-pickup-pin",
+        html: `<div style="background:#f59e0b; color:#fff; width:28px; height:28px; border-radius:50%; display:flex; align-items:center; justify-content:center; box-shadow:0 2px 6px rgba(0,0,0,0.3); border:2px solid #fff;"><i class="fas fa-person-walking-luggage" style="font-size:12px;"></i></div>`,
+        iconSize: [28, 28],
+        iconAnchor: [14, 14],
+      });
+
+      const marker = L.marker([pLat, pLng], { icon: pickupIcon }).addTo(dispatchMap);
+      marker.bindPopup(`
+        <div style="font-family:'Manrope', sans-serif; font-size:12px; line-height:1.4;">
+          <strong style="color:#b45309; font-size:13px;">Embarque: ${r.code}</strong>
+          <div style="font-weight:700; color:#0f172a;">${escapeHTML(r.passenger_name)}</div>
+          <div style="color:#64748b; font-size:11px;">${escapeHTML(r.pickup_address)}</div>
+          <div style="margin-top:6px;">
+            <button type="button" class="btn btn-primary" onclick="openDispatchAssignModal('${r.id}')" style="padding:4px 8px; font-size:11px;">Atribuir Motorista</button>
+          </div>
+        </div>
+      `);
+      dispatchMapMarkers.push(marker);
+    });
+}
+
+function centerMapOnRide(rideId) {
+  const ride = dispatchRidesCache.find((r) => String(r.id) === String(rideId));
+  if (!ride) return;
+
+  const mapContainer = document.getElementById("dispatch-map-container");
+  if (mapContainer && mapContainer.classList.contains("hidden")) {
+    mapContainer.classList.remove("hidden");
+    const toggleMapText = document.getElementById("btn-toggle-map-text");
+    if (toggleMapText) toggleMapText.textContent = "Ocultar Mapa";
+  }
+
+  setTimeout(() => {
+    initOrUpdateDispatchMap();
+    if (dispatchMap && ride.pickup_lat && ride.pickup_lng) {
+      dispatchMap.setView([Number(ride.pickup_lat), Number(ride.pickup_lng)], 14);
+      mapContainer?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, 100);
+}
+
+/**
+ * Abre o modal de despacho e lista os motoristas ordenados pela proximidade do embarque
+ */
+function openDispatchAssignModal(rideId, initialMode = "MANUAL") {
+  const ride = dispatchRidesCache.find((r) => String(r.id) === String(rideId));
+  if (!ride) return;
+
+  selectedDispatchRideId = rideId;
+  selectedDriverIdForDispatch = ride.driver_id || null;
+  currentDispatchMode = initialMode;
+
+  const modal = document.getElementById("dispatch-assign-modal");
+  const codeElem = document.getElementById("dispatch-assign-ride-code");
+  const statusElem = document.getElementById("dispatch-assign-current-status");
+  const summaryElem = document.getElementById("dispatch-assign-ride-summary");
+  const reasonWrap = document.getElementById("dispatch-reassign-reason-wrap");
+  const reasonInput = document.getElementById("dispatch-reassign-reason");
+  const feedbackElem = document.getElementById("dispatch-assign-feedback");
+
+  if (codeElem) codeElem.textContent = ride.code;
+  if (statusElem) {
+    statusElem.textContent = ride.status;
+    statusElem.className = `status-badge ${ride.status === "SEARCHING" ? "pending" : "approved"}`;
+  }
+
+  if (feedbackElem) feedbackElem.innerHTML = "";
+
+  // Se a corrida já possui motorista, exige justificativa de reatribuição para auditoria
+  if (ride.driver_id && !["SEARCHING", "PENDENTE"].includes(ride.status)) {
+    reasonWrap?.classList.remove("hidden");
+    if (reasonInput) reasonInput.value = "";
+  } else {
+    reasonWrap?.classList.add("hidden");
+  }
+
+  if (summaryElem) {
+    summaryElem.innerHTML = `
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:8px;">
+        <div>
+          <span style="color:var(--ink-soft); font-size:11px; text-transform:uppercase; display:block;">Passageiro / Empresa:</span>
+          <strong>${escapeHTML(ride.passenger_name)}</strong> (${escapeHTML(ride.company)})
+        </div>
+        <div>
+          <span style="color:var(--ink-soft); font-size:11px; text-transform:uppercase; display:block;">Tarifa & Faturamento:</span>
+          <strong style="color:var(--green);">R$ ${ride.fare_amount.toFixed(2).replace(".", ",")}</strong> • ${escapeHTML(ride.payment_method)}
+        </div>
+      </div>
+      <div>
+        <span style="color:var(--ink-soft); font-size:11px; text-transform:uppercase; display:block;">Trajeto da Viagem:</span>
+        <div><i class="fas fa-circle" style="color:#10b981; font-size:8px;"></i> <strong>Origem:</strong> ${escapeHTML(ride.pickup_address)}</div>
+        <div style="margin-top:2px;"><i class="fas fa-circle" style="color:#ef4444; font-size:8px;"></i> <strong>Destino:</strong> ${escapeHTML(ride.dropoff_address)}</div>
+      </div>
+    `;
+  }
+
+  // Seta tabs de modalidade
+  const modeTabs = document.querySelectorAll("#dispatch-mode-tabs .tab");
+  const scheduleWrap = document.getElementById("dispatch-schedule-field-wrap");
+  modeTabs.forEach((tab) => {
+    const isTarget = tab.getAttribute("data-mode") === initialMode;
+    tab.classList.toggle("active", isTarget);
+  });
+
+  if (initialMode === "SCHEDULED") {
+    scheduleWrap?.classList.remove("hidden");
+  } else {
+    scheduleWrap?.classList.add("hidden");
+  }
+
+  modal?.classList.remove("hidden");
+  renderDriversInDispatchModal(ride);
+
+  if (initialMode === "AUTO") {
+    autoSelectClosestDriver();
+  }
+}
+
+/**
+ * Renderiza e ordena os motoristas elegíveis por proximidade ao local de embarque
+ */
+function renderDriversInDispatchModal(ride) {
+  const listContainer = document.getElementById("dispatch-drivers-list");
+  if (!listContainer) return;
+
+  const pickupLat = Number(ride.pickup_lat) || MANAUS_CENTER_COORDS.lat;
+  const pickupLng = Number(ride.pickup_lng) || MANAUS_CENTER_COORDS.lng;
+
+  // Filtra motoristas aprovados e calcula Haversine
+  const eligibleDrivers = motoristasCache
+    .filter((d) => ["Aprovado", "APROVADO", "Ativo", "ATIVO"].includes(d.status))
+    .map((d) => {
+      const dLat = d.latitude || d.lat;
+      const dLng = d.longitude || d.lng;
+      const dist = calculateHaversineDistance(pickupLat, pickupLng, dLat, dLng);
+      const eta = dist != null ? calculateETA(dist) : null;
+
+      // Verificação de desatualização (> 10 minutos)
+      let isStale = false;
+      let lastUpdatedStr = "Sem GPS recente";
+      if (d.last_location_at) {
+        const diffMins = Math.floor((Date.now() - new Date(d.last_location_at).getTime()) / 60000);
+        if (diffMins > 10) {
+          isStale = true;
+          lastUpdatedStr = `Atualizado há ${diffMins} min`;
+        } else {
+          lastUpdatedStr = `Atualizado há ${diffMins <= 0 ? 1 : diffMins} min`;
+        }
+      }
+
+      // Verificação de conflito de agendamento prévio
+      const hasConflict = dispatchRidesCache.some(
+        (otherRide) =>
+          otherRide.driver_id === d.id &&
+          otherRide.id !== ride.id &&
+          ["ACCEPTED", "ASSIGNED", "IN_PROGRESS"].includes(otherRide.status) &&
+          otherRide.scheduled_for &&
+          ride.scheduled_for &&
+          Math.abs(new Date(otherRide.scheduled_for) - new Date(ride.scheduled_for)) < 45 * 60 * 1000
+      );
+
+      return {
+        ...d,
+        computedDistance: dist,
+        computedEta: eta,
+        isStaleLocation: isStale,
+        lastUpdatedText: lastUpdatedStr,
+        hasScheduleConflict: hasConflict,
+        isOnline: d.is_online === true || d.status_online === "ONLINE" || d.status_operacional === "DISPONIVEL",
+      };
+    });
+
+  // Ordenação prioritária:
+  // 1. Motoristas com localização conhecida mais próximos (menor distância primeiro)
+  // 2. Motoristas online
+  // 3. Motoristas sem localização ao final
+  eligibleDrivers.sort((a, b) => {
+    if (a.computedDistance != null && b.computedDistance != null) {
+      return a.computedDistance - b.computedDistance;
+    }
+    if (a.computedDistance != null && b.computedDistance == null) return -1;
+    if (a.computedDistance == null && b.computedDistance != null) return 1;
+    if (a.isOnline && !b.isOnline) return -1;
+    if (!a.isOnline && b.isOnline) return 1;
+    return (a.nome || "").localeCompare(b.nome || "");
+  });
+
+  if (eligibleDrivers.length === 0) {
+    listContainer.innerHTML = `
+      <div style="text-align:center; padding:20px; color:var(--ink-soft); font-size:12px;">
+        <i class="fas fa-id-card" style="font-size:20px; color:var(--amber); margin-bottom:6px; display:block;"></i>
+        Nenhum motorista homologado com status "Aprovado" no momento.
+      </div>
+    `;
+    return;
+  }
+
+  listContainer.innerHTML = eligibleDrivers
+    .map((d) => {
+      const isSelected = selectedDriverIdForDispatch === d.id;
+      const driverName = d.nome_social || d.nome || d.nome_completo || "Motorista SR";
+      const vehicleDesc = `${d.marca_veiculo || ""} ${d.modelo_veiculo || "Veículo"} • Placa: ${d.placa_veiculo || "—"}`;
+
+      let distanceBadge = "";
+      if (d.computedDistance != null) {
+        distanceBadge = `
+          <span class="driver-eta-badge" title="Distância em linha reta: ${d.computedDistance.toFixed(2)} km">
+            <i class="fas fa-route"></i> ${d.computedDistance.toFixed(1)} km (ETA: ~${d.computedEta.minutes} min)
+          </span>
+        `;
+      } else {
+        distanceBadge = `<span style="font-size:10px; color:var(--muted);"><i class="fas fa-location-slash"></i> Sem coordenadas de GPS</span>`;
+      }
+
+      let stalenessBadge = "";
+      if (d.isStaleLocation) {
+        stalenessBadge = `<span class="staleness-alert"><i class="fas fa-triangle-exclamation"></i> GPS desatualizado (${d.lastUpdatedText})</span>`;
+      } else if (d.computedDistance != null) {
+        stalenessBadge = `<span style="font-size:10px; color:#15803d;"><i class="fas fa-check-circle"></i> ${d.lastUpdatedText}</span>`;
+      }
+
+      let conflictAlert = "";
+      if (d.hasScheduleConflict) {
+        conflictAlert = `<div style="color:#b91c1c; font-size:10.5px; font-weight:700; margin-top:4px;"><i class="fas fa-circle-exclamation"></i> Atenção: Motorista possui outra corrida agendada neste horário!</div>`;
+      }
+
+      return `
+        <div class="driver-select-item ${isSelected ? "selected" : ""}" data-driver-id="${d.id}" data-driver-name="${escapeHTML(driverName).toLowerCase()}" data-driver-plate="${escapeHTML(d.placa_veiculo || "").toLowerCase()}">
+          <div style="display:flex; align-items:center; gap:10px;">
+            <input type="radio" name="selected_dispatch_driver" value="${d.id}" ${isSelected ? "checked" : ""} style="cursor:pointer;">
+            <div style="width:34px; height:34px; border-radius:50%; background:var(--brand-soft, #e2e8f0); color:var(--brand, #0f172a); display:flex; align-items:center; justify-content:center; font-weight:700; font-size:13px;">
+              ${driverName.slice(0, 2).toUpperCase()}
+            </div>
+            <div>
+              <div style="display:flex; align-items:center; gap:6px;">
+                <strong style="font-size:12.5px; color:var(--ink);">${escapeHTML(driverName)}</strong>
+                <span style="font-size:9.5px; font-weight:800; padding:1px 5px; border-radius:4px; background:${d.isOnline ? "#dcfce7" : "#f1f5f9"}; color:${d.isOnline ? "#15803d" : "#64748b"};">
+                  ${d.isOnline ? "● ONLINE" : "○ OFFLINE"}
+                </span>
+              </div>
+              <span style="font-size:11px; color:var(--ink-soft); display:block;">${escapeHTML(vehicleDesc)}</span>
+              <div style="display:flex; gap:8px; align-items:center; margin-top:2px;">
+                ${distanceBadge}
+                ${stalenessBadge}
+              </div>
+              ${conflictAlert}
+            </div>
+          </div>
+          <button type="button" class="btn btn-secondary btn-choose-driver" data-driver-id="${d.id}" style="padding:4px 10px; font-size:11px; width:auto;">
+            ${isSelected ? '<i class="fas fa-check"></i> Escolhido' : "Selecionar"}
+          </button>
+        </div>
+      `;
+    })
+    .join("");
+
+  listContainer.querySelectorAll(".driver-select-item, .btn-choose-driver").forEach((elem) => {
+    elem.addEventListener("click", (e) => {
+      const driverId = elem.getAttribute("data-driver-id");
+      if (!driverId) return;
+      selectedDriverIdForDispatch = driverId;
+
+      listContainer.querySelectorAll(".driver-select-item").forEach((item) => {
+        const isThis = item.getAttribute("data-driver-id") === driverId;
+        item.classList.toggle("selected", isThis);
+        const radio = item.querySelector('input[type="radio"]');
+        if (radio) radio.checked = isThis;
+        const chooseBtn = item.querySelector(".btn-choose-driver");
+        if (chooseBtn) {
+          chooseBtn.innerHTML = isThis ? '<i class="fas fa-check"></i> Escolhido' : "Selecionar";
+        }
+      });
+    });
+  });
+}
+
+function filterDriversInDispatchModal() {
+  const query = (document.getElementById("dispatch-driver-search")?.value || "").toLowerCase().trim();
+  const items = document.querySelectorAll("#dispatch-drivers-list .driver-select-item");
+  items.forEach((item) => {
+    const name = item.getAttribute("data-driver-name") || "";
+    const plate = item.getAttribute("data-driver-plate") || "";
+    const match = !query || name.includes(query) || plate.includes(query);
+    item.style.display = match ? "flex" : "none";
+  });
+}
+
+function autoSelectClosestDriver() {
+  const firstItem = document.querySelector("#dispatch-drivers-list .driver-select-item");
+  if (firstItem) {
+    firstItem.click();
+  }
+}
+
+/**
+ * Executa a confirmação atômica de despacho / reatribuição administrativa
+ * Exclusivamente via RPCs atômicas (admin_dispatch_ride_atomic / admin_reassign_ride_atomic)
+ * Sem fallback inseguro direto nas tabelas, garantindo integridade transacional e rollback completo.
+ */
+async function confirmDispatchAssignment() {
+  if (!selectedDispatchRideId) return;
+  if (!selectedDriverIdForDispatch) {
+    alert("Por favor, selecione um motorista na lista para prosseguir.");
+    return;
+  }
+
+  const ride = dispatchRidesCache.find((r) => String(r.id) === String(selectedDispatchRideId));
+  if (!ride) return;
+
+  const isReassignment = Boolean(ride.driver_id && !["SEARCHING", "PENDENTE"].includes(ride.status));
+  const reason = (document.getElementById("dispatch-reassign-reason")?.value || "").trim();
+  const scheduleTimeVal = document.getElementById("dispatch-schedule-datetime")?.value;
+
+  if (isReassignment && !reason) {
+    alert("A justificativa de reatribuição é obrigatória para fins de auditoria.");
+    document.getElementById("dispatch-reassign-reason")?.focus();
+    return;
+  }
+
+  const confirmBtn = document.getElementById("btn-confirm-dispatch-assign");
+  const feedback = document.getElementById("dispatch-assign-feedback");
+
+  if (confirmBtn) {
+    confirmBtn.disabled = true;
+    confirmBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Processando Despacho Atômico...';
+  }
+
+  try {
+    const selectedDriver = motoristasCache.find((d) => d.id === selectedDriverIdForDispatch) || {};
+    const driverName = selectedDriver.nome_social || selectedDriver.nome || selectedDriver.nome_completo || "Motorista SR";
+
+    if (!supabaseClient || typeof supabaseClient.rpc !== "function") {
+      throw new Error("Cliente Supabase não inicializado ou sem suporte a chamadas RPC.");
+    }
+
+    let rpcResponse = null;
+
+    if (isReassignment) {
+      rpcResponse = await supabaseClient.rpc("admin_reassign_ride_atomic", {
+        p_ride_id: selectedDispatchRideId,
+        p_new_driver_id: selectedDriverIdForDispatch,
+        p_reason: reason,
+      });
+    } else {
+      rpcResponse = await supabaseClient.rpc("admin_dispatch_ride_atomic", {
+        p_ride_id: selectedDispatchRideId,
+        p_driver_id: selectedDriverIdForDispatch,
+        p_dispatch_mode: currentDispatchMode,
+        p_scheduled_for: scheduleTimeVal ? new Date(scheduleTimeVal).toISOString() : null,
+      });
+    }
+
+    const { data: rpcData, error: rpcErr } = rpcResponse;
+
+    if (rpcErr) {
+      if (rpcErr.code === "42883" || (rpcErr.message && rpcErr.message.includes("does not exist"))) {
+        throw new Error("A Migration 015 não foi aplicada no banco de dados. A operação foi abortada por segurança. Aplique docs/MIGRATION_015_CENTRAL_DESPACHO_AGENDAMENTO.sql no Supabase.");
+      }
+      throw new Error(rpcErr.message || "Erro transacional no banco de dados.");
+    }
+
+    if (!rpcData || !rpcData.success) {
+      const errMsg = rpcData?.message || "Operação de despacho rejeitada pelo banco de dados.";
+      throw new Error(errMsg);
+    }
+
+    if (feedback) {
+      feedback.className = "feedback-msg success";
+      feedback.innerHTML = `<i class="fas fa-check-circle"></i> Corrida atribuída com sucesso ao motorista <strong>${escapeHTML(driverName)}</strong>!`;
+    }
+
+    setTimeout(() => {
+      document.getElementById("dispatch-assign-modal")?.classList.add("hidden");
+      loadDispatchRides();
+    }, 900);
+  } catch (err) {
+    console.error("Erro ao despachar corrida:", err);
+    if (feedback) {
+      feedback.className = "feedback-msg error";
+      feedback.innerHTML = `<i class="fas fa-triangle-exclamation"></i> <strong>Falha no Despacho:</strong> ${escapeHTML(err.message || "Erro de conexão.")}`;
+    }
+  } finally {
+    if (confirmBtn) {
+      confirmBtn.disabled = false;
+      confirmBtn.innerHTML = '<i class="fas fa-check"></i> Confirmar Despacho';
+    }
+  }
+}
+
+/**
+ * Abre o modal de cadastro de nova corrida administrativa
+ */
+function openNewDispatchModal() {
+  const modal = document.getElementById("new-dispatch-ride-modal");
+  const passSelect = document.getElementById("new-ride-passenger-select");
+  const driverSelect = document.getElementById("new-ride-driver-select");
+  const feedback = document.getElementById("new-dispatch-feedback");
+
+  if (feedback) feedback.innerHTML = "";
+
+  if (passSelect) {
+    passSelect.innerHTML = '<option value="">Selecione um passageiro cadastrado...</option>' +
+      passageirosCache
+        .filter((p) => ["Aprovado", "APROVADO", "Ativo", "ATIVO"].includes(p.status) || p.is_approved)
+        .map((p) => `<option value="${p.id}">${escapeHTML(p.nome_social || p.nome || p.nome_completo || "Passageiro")} • ${escapeHTML(p.empresa || "SR Convênio")}</option>`)
+        .join("");
+  }
+
+  if (driverSelect) {
+    driverSelect.innerHTML = '<option value="">Deixar em busca (Distribuição Automática / Posterior)</option>' +
+      motoristasCache
+        .filter((d) => ["Aprovado", "APROVADO", "Ativo", "ATIVO"].includes(d.status))
+        .map((d) => `<option value="${d.id}">${escapeHTML(d.nome_social || d.nome || d.nome_completo || "Motorista")} • ${escapeHTML(d.modelo_veiculo || "Veículo")} (${escapeHTML(d.placa_veiculo || "—")})</option>`)
+        .join("");
+  }
+
+  modal?.classList.remove("hidden");
+}
+
+/**
+ * Cria e despacha uma nova corrida pelo painel administrativo
+ * Utiliza admin_create_and_dispatch_ride_atomic quando um motorista é pré-selecionado,
+ * garantindo lock pessimista e validação de conflitos sem inserção desprotegida.
+ */
+async function submitNewDispatchRide() {
+  const passengerId = document.getElementById("new-ride-passenger-select")?.value;
+  const paymentMethod = document.getElementById("new-ride-payment-method")?.value || "Voucher Corporativo";
+  const origin = document.getElementById("new-ride-origin")?.value.trim();
+  const destination = document.getElementById("new-ride-destination")?.value.trim();
+  const fare = Number(document.getElementById("new-ride-fare")?.value) || 35.0;
+  const distance = Number(document.getElementById("new-ride-distance")?.value) || 8.5;
+  const type = document.getElementById("new-ride-type")?.value || "IMMEDIATE";
+  const datetimeVal = document.getElementById("new-ride-datetime")?.value;
+  const preSelectedDriverId = document.getElementById("new-ride-driver-select")?.value || null;
+
+  const submitBtn = document.getElementById("btn-submit-new-dispatch");
+  const feedback = document.getElementById("new-dispatch-feedback");
+
+  if (!passengerId || !origin || !destination) {
+    alert("Preencha todos os campos obrigatórios.");
+    return;
+  }
+
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Lançando Corrida...';
+  }
+
+  try {
+    const scheduledFor = type === "SCHEDULED" && datetimeVal ? new Date(datetimeVal).toISOString() : null;
+    const dispatchMode = preSelectedDriverId ? "MANUAL" : (type === "SCHEDULED" ? "SCHEDULED" : "AUTO");
+
+    if (!supabaseClient || typeof supabaseClient.rpc !== "function") {
+      throw new Error("Cliente Supabase não inicializado ou sem suporte a chamadas RPC.");
+    }
+
+    const { data: rpcData, error: rpcErr } = await supabaseClient.rpc("admin_create_and_dispatch_ride_atomic", {
+      p_passenger_id: passengerId,
+      p_pickup_address: origin,
+      p_dropoff_address: destination,
+      p_fare_amount: fare,
+      p_distance_km: distance,
+      p_payment_method: paymentMethod,
+      p_driver_id: preSelectedDriverId,
+      p_dispatch_mode: dispatchMode,
+      p_scheduled_for: scheduledFor,
+      p_pickup_lat: MANAUS_CENTER_COORDS.lat,
+      p_pickup_lng: MANAUS_CENTER_COORDS.lng,
+      p_dropoff_lat: MANAUS_CENTER_COORDS.lat + 0.04,
+      p_dropoff_lng: MANAUS_CENTER_COORDS.lng + 0.04,
+    });
+
+    if (rpcErr) {
+      if (rpcErr.code === "42883" || (rpcErr.message && rpcErr.message.includes("does not exist"))) {
+        throw new Error("A RPC admin_create_and_dispatch_ride_atomic não está disponível no banco de dados. Aplique a Migration 015 no Supabase.");
+      }
+      throw new Error(rpcErr.message || "Erro transacional ao criar corrida.");
+    }
+
+    if (!rpcData || !rpcData.success) {
+      throw new Error(rpcData?.message || "Falha ao criar corrida no banco de dados.");
+    }
+
+    if (feedback) {
+      feedback.className = "feedback-msg success";
+      feedback.innerHTML = '<i class="fas fa-check-circle"></i> Corrida criada e despachada com sucesso!';
+    }
+
+    setTimeout(() => {
+      document.getElementById("new-dispatch-ride-modal")?.classList.add("hidden");
+      loadDispatchRides();
+    }, 800);
+  } catch (err) {
+    console.error("Erro ao criar corrida administrativa:", err);
+    if (feedback) {
+      feedback.className = "feedback-msg error";
+      feedback.innerHTML = `<i class="fas fa-triangle-exclamation"></i> <strong>Erro:</strong> ${escapeHTML(err.message || "Falha ao gravar no banco.")}`;
+    }
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = '<i class="fas fa-paper-plane"></i> Criar e Despachar Corrida';
+    }
+  }
+}
+
 
 
