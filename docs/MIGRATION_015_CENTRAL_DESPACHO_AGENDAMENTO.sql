@@ -983,6 +983,10 @@ DECLARE
   v_ride RECORD;
   v_driver RECORD;
   v_now timestamptz := now();
+  v_trip_start timestamptz;
+  v_trip_end timestamptz;
+  v_duration_min int;
+  v_is_voucher boolean;
 BEGIN
   -- 1. Verificação de autenticação e identidade com fail-closed
   IF v_caller_id IS NULL THEN
@@ -1022,8 +1026,8 @@ BEGIN
     RETURN jsonb_build_object('success', false, 'code', 'INVALID_DISPATCH_STATUS', 'message', format('Não é possível confirmar corrida com status de despacho %s.', v_ride.dispatch_status));
   END IF;
 
-  -- Expiração: se atribuída há mais de 15 minutos sem confirmação, liberar
-  IF v_ride.dispatched_at IS NOT NULL AND v_ride.dispatched_at < (v_now - interval '15 minutes') THEN
+  -- Expiração e Validação de dispatched_at: se atribuída há mais de 15 minutos ou sem data de despacho válida, liberar
+  IF v_ride.dispatch_status = 'ASSIGNED_PENDING_CONFIRMATION' AND (v_ride.dispatched_at IS NULL OR v_ride.dispatched_at < (v_now - interval '15 minutes')) THEN
     PERFORM set_config('app.atomic_accept', 'true', true);
     UPDATE public.rides
     SET driver_id = NULL, status = 'SEARCHING'::public.ride_status, dispatch_status = 'EXPIRED', updated_at = v_now
@@ -1036,7 +1040,7 @@ BEGIN
     RETURN jsonb_build_object(
       'success', false,
       'code', 'ASSIGNMENT_EXPIRED',
-      'message', 'O tempo limite de 15 minutos para confirmação da corrida expirou. A corrida foi devolvida para despacho.'
+      'message', 'O tempo limite de 15 minutos para confirmação da corrida expirou ou o registro de despacho é inválido. A corrida foi devolvida para despacho.'
     );
   END IF;
 
@@ -1051,21 +1055,70 @@ BEGIN
   END IF;
 
   IF UPPER(TRIM(COALESCE(v_driver.status, ''))) NOT IN ('APROVADO', 'APPROVED', 'ATIVO', 'ACTIVE') THEN
-    RETURN jsonb_build_object('success', false, 'code', 'DRIVER_NOT_ELIGIBLE', 'message', 'Motorista não está aprovado/ativo.');
+    RETURN jsonb_build_object('success', false, 'code', 'DRIVER_NOT_ELIGIBLE', 'message', 'Motorista não está aprovado/ativo para operar.');
   END IF;
 
-  -- Valida se motorista já não está ocupado com outra corrida ativa
-  IF (v_ride.scheduled_for IS NULL OR v_ride.scheduled_for <= (v_now + interval '10 minutes')) THEN
-    IF UPPER(TRIM(COALESCE(v_driver.work_status, ''))) = 'BUSY' THEN
-      IF EXISTS (
-        SELECT 1 FROM public.rides
-        WHERE driver_id = p_driver_id
-          AND id <> p_ride_id
-          AND status::text IN ('ACCEPTED', 'ARRIVED', 'IN_PROGRESS')
-      ) THEN
-        RETURN jsonb_build_object('success', false, 'code', 'DRIVER_CURRENTLY_BUSY', 'message', 'Motorista já possui atendimento em andamento.');
-      END IF;
+  IF v_driver.work_status = 'OFFLINE' THEN
+    RETURN jsonb_build_object('success', false, 'code', 'DRIVER_OFFLINE', 'message', 'O motorista está offline.');
+  END IF;
+
+  -- Janela da corrida atual para validação de disponibilidade e agenda
+  v_trip_start := COALESCE(v_ride.scheduled_for, v_now);
+  v_duration_min := COALESCE((CASE WHEN v_ride.distance_km > 0 THEN CEIL(v_ride.distance_km * 3) ELSE 30 END)::int, 30);
+  v_trip_end := v_trip_start + (v_duration_min || ' minutes')::interval + interval '15 minutes';
+
+  -- Valida se motorista já não está ocupado com outra corrida ativa (unificado com accept_ride_atomic)
+  IF (v_ride.scheduled_for IS NULL OR v_ride.scheduled_for <= (v_now + interval '30 minutes')) THEN
+    IF v_driver.work_status = 'BUSY'
+       OR EXISTS (
+         SELECT 1 FROM public.rides
+         WHERE driver_id = p_driver_id
+           AND id <> p_ride_id
+           AND (
+             status::text IN ('ARRIVED', 'IN_PROGRESS')
+             OR (status::text = 'ACCEPTED' AND (scheduled_for IS NULL OR scheduled_for <= v_now + interval '10 minutes'))
+             OR (dispatch_status = 'ASSIGNED_PENDING_CONFIRMATION' AND (scheduled_for IS NULL OR scheduled_for <= v_now + interval '10 minutes'))
+           )
+       )
+       OR EXISTS (
+         SELECT 1 FROM public.corridas
+         WHERE (motorista_id = p_driver_id OR driver_id = p_driver_id)
+           AND id <> p_ride_id
+           AND (
+             status IN ('A_CAMINHO', 'CHEGOU', 'EM_ANDAMENTO', 'IN_PROGRESS')
+             OR (status = 'ACEITA' AND (scheduled_for IS NULL OR scheduled_for <= v_now + interval '10 minutes'))
+           )
+       ) THEN
+      RETURN jsonb_build_object('success', false, 'code', 'DRIVER_ALREADY_BUSY', 'message', 'O motorista já está em atendimento ativo para uma corrida imediata.');
     END IF;
+  END IF;
+
+  -- Validação de conflitos de agenda com sobreposição (OVERLAPS)
+  IF EXISTS (
+    SELECT 1 FROM public.rides
+    WHERE driver_id = p_driver_id
+      AND id <> p_ride_id
+      AND (
+        status::text IN ('ACCEPTED', 'ARRIVED', 'IN_PROGRESS')
+        OR dispatch_status = 'ASSIGNED_PENDING_CONFIRMATION'
+      )
+      AND scheduled_for IS NOT NULL
+      AND (
+        scheduled_for,
+        scheduled_for + (COALESCE((CASE WHEN distance_km > 0 THEN CEIL(distance_km * 3) ELSE 30 END)::int, 30) || ' minutes')::interval + interval '15 minutes'
+      ) OVERLAPS (v_trip_start, v_trip_end)
+  ) THEN
+    RETURN jsonb_build_object('success', false, 'code', 'SCHEDULE_CONFLICT', 'message', 'O motorista possui outra corrida agendada com sobreposição de horário.');
+  END IF;
+
+  -- Validação de modalidades de pagamento permitidas ao motorista (Voucher / Particular)
+  v_is_voucher := (LOWER(COALESCE(v_ride.payment_method, '')) LIKE '%voucher%');
+  IF v_is_voucher AND NOT COALESCE(v_driver.recebe_voucher, true) THEN
+    RETURN jsonb_build_object('success', false, 'code', 'PAYMENT_METHOD_NOT_ALLOWED', 'message', 'Motorista não habilitado para corridas corporativas via Voucher.');
+  END IF;
+
+  IF NOT v_is_voucher AND NOT COALESCE(v_driver.recebe_particular, true) THEN
+    RETURN jsonb_build_object('success', false, 'code', 'PAYMENT_METHOD_NOT_ALLOWED', 'message', 'Motorista não habilitado para corridas particulares.');
   END IF;
 
   -- 4. Transição de estado
@@ -1327,9 +1380,9 @@ BEGIN
     END IF;
   END IF;
 
-  -- Validação de expiração de reserva (limite de 15 minutos)
-  IF v_ride.dispatch_status = 'ASSIGNED_PENDING_CONFIRMATION' AND v_ride.dispatched_at IS NOT NULL AND v_ride.dispatched_at < (v_now - interval '15 minutes') THEN
-    RAISE EXCEPTION 'ASSIGNMENT_EXPIRED: O prazo de confirmação da reserva expirou (limite de 15 minutos).';
+  -- Validação de expiração de reserva (limite de 15 minutos e rejeição de dispatched_at nulo)
+  IF v_ride.dispatch_status = 'ASSIGNED_PENDING_CONFIRMATION' AND (v_ride.dispatched_at IS NULL OR v_ride.dispatched_at < (v_now - interval '15 minutes')) THEN
+    RAISE EXCEPTION 'ASSIGNMENT_EXPIRED: O prazo de confirmação da reserva expirou ou a data de despacho é inválida (limite de 15 minutos).';
   END IF;
 
   -- Proteção de Reserva Administrativa:
@@ -1495,29 +1548,32 @@ BEGIN
 
   PERFORM set_config('app.atomic_accept', 'true', true);
 
-  -- Atualiza public.rides e captura estritamente os IDs das corridas e motoristas afetados
-  WITH expired_rides AS (
-    UPDATE public.rides
-    SET driver_id = NULL,
-        status = 'SEARCHING'::public.ride_status,
-        dispatch_status = 'EXPIRED',
-        updated_at = v_now
+  -- 1. Captura prévia com lock pessimista dos IDs das corridas e dos motoristas ANTES do update
+  WITH locked_rides AS (
+    SELECT id, driver_id
+    FROM public.rides
     WHERE dispatch_status = 'ASSIGNED_PENDING_CONFIRMATION'
       AND status = 'SEARCHING'::public.ride_status
-      AND dispatched_at IS NOT NULL
-      AND dispatched_at < v_threshold
-    RETURNING id, driver_id
+      AND (dispatched_at IS NULL OR dispatched_at < v_threshold)
+    FOR UPDATE
   )
   SELECT
     COALESCE(array_agg(id), ARRAY[]::uuid[]),
     COALESCE(array_agg(driver_id) FILTER (WHERE driver_id IS NOT NULL), ARRAY[]::uuid[])
   INTO v_expired_ids, v_released_driver_ids
-  FROM expired_rides;
+  FROM locked_rides;
 
   v_expired_count := COALESCE(array_length(v_expired_ids, 1), 0);
 
-  -- Sincroniza public.corridas ESTRITAMENTE pelos mesmos IDs atualizados em rides
+  -- Sincroniza public.corridas e public.rides ESTRITAMENTE pelos mesmos IDs atualizados
   IF v_expired_count > 0 THEN
+    UPDATE public.rides
+    SET driver_id = NULL,
+        status = 'SEARCHING'::public.ride_status,
+        dispatch_status = 'EXPIRED',
+        updated_at = v_now
+    WHERE id = ANY(v_expired_ids);
+
     UPDATE public.corridas
     SET motorista_id = NULL,
         driver_id = NULL,
@@ -1537,6 +1593,7 @@ BEGIN
         AND NOT EXISTS (
           SELECT 1 FROM public.rides r
           WHERE r.driver_id = m.id
+            AND r.id <> ALL(v_expired_ids)
             AND (
               r.status::text IN ('ACCEPTED', 'ARRIVED', 'IN_PROGRESS')
               OR r.dispatch_status = 'ASSIGNED_PENDING_CONFIRMATION'
@@ -1577,5 +1634,45 @@ GRANT EXECUTE ON FUNCTION public.accept_ride_atomic(uuid, uuid) TO authenticated
 
 REVOKE ALL ON FUNCTION public.admin_expire_pending_assignments(int) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.admin_expire_pending_assignments(int) TO authenticated, service_role;
+
+-- ------------------------------------------------------------------------------
+-- 11. AGENDAMENTO PERIÓDICO SEGURO E IDEMPOTENTE (Supabase Self-Hosted pg_cron)
+-- ------------------------------------------------------------------------------
+DO $$
+DECLARE
+  v_has_cron boolean := false;
+BEGIN
+  -- Tenta habilitar pg_cron se estiver disponível no ambiente
+  BEGIN
+    CREATE EXTENSION IF NOT EXISTS pg_cron;
+    v_has_cron := true;
+  EXCEPTION WHEN OTHERS THEN
+    v_has_cron := false;
+    RAISE NOTICE 'pg_cron não pôde ser inicializado automaticamente: %', SQLERRM;
+  END;
+
+  IF v_has_cron OR EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_cron') THEN
+    BEGIN
+      -- Desagenda job anterior de mesmo nome para idempotência estrita
+      PERFORM cron.unschedule('cron_admin_expire_pending_assignments')
+      WHERE EXISTS (
+        SELECT 1 FROM cron.job WHERE jobname = 'cron_admin_expire_pending_assignments'
+      );
+
+      -- Agenda a verificação periódica a cada 2 minutos (timeout de 15 minutos)
+      PERFORM cron.schedule(
+        'cron_admin_expire_pending_assignments',
+        '*/2 * * * *',
+        'SELECT public.admin_expire_pending_assignments(15);'
+      );
+      RAISE NOTICE 'Job cron_admin_expire_pending_assignments agendado com sucesso (*/2 * * * *).';
+    EXCEPTION WHEN OTHERS THEN
+      RAISE NOTICE 'Aviso ao configurar cron job: %', SQLERRM;
+    END;
+  ELSE
+    RAISE NOTICE 'pg_cron não ativo no catálogo. O agendamento periódico poderá ser executado via Supabase Edge Function, Worker ou pg_cron.';
+  END IF;
+END;
+$$;
 
 COMMIT;

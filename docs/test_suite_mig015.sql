@@ -406,11 +406,11 @@ BEGIN
     id, passenger_id, driver_id, status, fare_amount, distance_km,
     pickup_lat, pickup_lng, pickup_address,
     dropoff_lat, dropoff_lng, dropoff_address,
-    payment_method, dispatch_status
+    payment_method, dispatch_status, dispatched_at
   ) VALUES (
     v_ride_id, v_passenger_id, v_driver_id, 'SEARCHING', 50.0, 10.0,
     -23.55, -46.63, 'Origem', -23.56, -46.64, 'Destino',
-    'PIX', 'ASSIGNED_PENDING_CONFIRMATION'
+    'PIX', 'ASSIGNED_PENDING_CONFIRMATION', now()
   );
 
   -- 7.1 Outro motorista tenta confirmar -> DEVE FALHAR (NOT_ASSIGNED_TO_YOU)
@@ -433,11 +433,11 @@ BEGIN
     id, passenger_id, driver_id, status, fare_amount, distance_km,
     pickup_lat, pickup_lng, pickup_address,
     dropoff_lat, dropoff_lng, dropoff_address,
-    payment_method, dispatch_status
+    payment_method, dispatch_status, dispatched_at
   ) VALUES (
     v_ride2_id, v_passenger_id, v_driver_id, 'SEARCHING', 50.0, 10.0,
     -23.55, -46.63, 'Origem', -23.56, -46.64, 'Destino',
-    'PIX', 'ASSIGNED_PENDING_CONFIRMATION'
+    'PIX', 'ASSIGNED_PENDING_CONFIRMATION', now()
   );
 
   v_res := public.driver_reject_assigned_ride_atomic(v_ride2_id, v_driver_id, 'Distancia excessiva');
@@ -533,11 +533,11 @@ BEGIN
     id, passenger_id, driver_id, status, fare_amount, distance_km,
     pickup_lat, pickup_lng, pickup_address,
     dropoff_lat, dropoff_lng, dropoff_address,
-    payment_method, dispatch_status
+    payment_method, dispatch_status, dispatched_at
   ) VALUES (
     v_ride_id, v_passenger_id, v_driver1_id, 'SEARCHING', 30.0, 5.0,
     -23.55, -46.63, 'Avenida 1', -23.56, -46.64, 'Avenida 2',
-    'PIX', 'ASSIGNED_PENDING_CONFIRMATION'
+    'PIX', 'ASSIGNED_PENDING_CONFIRMATION', now()
   );
 
   -- driver2 tenta aceitar via accept_ride_atomic -> DEVE LANÇAR EXCEÇÃO
@@ -574,11 +574,11 @@ BEGIN
     id, passenger_id, driver_id, status, fare_amount, distance_km,
     pickup_lat, pickup_lng, pickup_address,
     dropoff_lat, dropoff_lng, dropoff_address,
-    payment_method, dispatch_status
+    payment_method, dispatch_status, dispatched_at
   ) VALUES (
     v_ride_id, v_passenger_id, v_driver1_id, 'SEARCHING', 30.0, 5.0,
     -23.55, -46.63, 'Avenida 1', -23.56, -46.64, 'Avenida 2',
-    'PIX', 'ASSIGNED_PENDING_CONFIRMATION'
+    'PIX', 'ASSIGNED_PENDING_CONFIRMATION', now()
   );
 
   -- driver1 aceita via accept_ride_atomic -> DEVE SUCEDER E CONFIRMAR
@@ -716,11 +716,11 @@ BEGIN
     id, passenger_id, driver_id, status, fare_amount, distance_km,
     pickup_lat, pickup_lng, pickup_address,
     dropoff_lat, dropoff_lng, dropoff_address,
-    payment_method, dispatch_status
+    payment_method, dispatch_status, dispatched_at
   ) VALUES (
     v_ride_id, v_passenger_id, v_driver_id, 'SEARCHING', 30.0, 5.0,
     -23.55, -46.63, 'Origem', -23.56, -46.64, 'Destino',
-    'PIX', 'ASSIGNED_PENDING_CONFIRMATION'
+    'PIX', 'ASSIGNED_PENDING_CONFIRMATION', now()
   );
 
   PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
@@ -930,11 +930,11 @@ BEGIN
     id, passenger_id, driver_id, status, fare_amount, distance_km,
     pickup_lat, pickup_lng, pickup_address,
     dropoff_lat, dropoff_lng, dropoff_address,
-    payment_method, dispatch_status
+    payment_method, dispatch_status, dispatched_at
   ) VALUES (
     v_ride1, v_passenger_id, v_driver1_id, 'SEARCHING', 30.0, 5.0,
     -23.55, -46.63, 'Origem 1', -23.56, -46.64, 'Destino 1',
-    'PIX', 'ASSIGNED_PENDING_CONFIRMATION'
+    'PIX', 'ASSIGNED_PENDING_CONFIRMATION', now()
   );
 
   -- Reatribuição 1: Driver 1 (3333...) -> Driver 2 (4444...) [old < new: locks 3333 entao 4444]
@@ -1162,4 +1162,217 @@ BEGIN
   PERFORM test_log('22.3 service_role autorizado em RPCs administrativas', (v_res->>'success' = 'true'), 'Esperado success=true');
 END $$;
 
-SELECT 'TODOS OS 22 TESTES DE VALIDAÇÃO DA MIGRATION 015 PASSARAM COM SUCESSO!' as resultado;
+-- ==============================================================================
+-- TEST CASE 23: Captura Prévia do driver_id e Liberação Correta em admin_expire
+-- ==============================================================================
+DO $$
+DECLARE
+  v_driver_busy_id uuid := '33333333-3333-3333-3333-333333333333';
+  v_driver_offline_id uuid := '44444444-4444-4444-4444-444444444444';
+  v_passenger_id uuid := '55555555-5555-5555-5555-555555555555';
+  v_ride_busy uuid := gen_random_uuid();
+  v_ride_offline uuid := gen_random_uuid();
+  v_res jsonb;
+BEGIN
+  -- 23.1 Motorista 1 estava BUSY aguardando aceite de reserva expirada
+  UPDATE public.motoristas
+  SET work_status = 'BUSY', status_operacional = 'EM_CORRIDA', is_online = true
+  WHERE id = v_driver_busy_id;
+
+  INSERT INTO public.rides (
+    id, passenger_id, driver_id, status, fare_amount, distance_km,
+    pickup_lat, pickup_lng, pickup_address, dropoff_lat, dropoff_lng, dropoff_address,
+    payment_method, dispatch_status, dispatched_at
+  ) VALUES (
+    v_ride_busy, v_passenger_id, v_driver_busy_id, 'SEARCHING', 28.0, 4.0,
+    -23.55, -46.63, 'Origem B', -23.56, -46.64, 'Destino B',
+    'PIX', 'ASSIGNED_PENDING_CONFIRMATION', now() - interval '20 minutes'
+  );
+
+  INSERT INTO public.corridas (
+    id, cliente_nome, motorista_id, driver_id, status, valor, distancia_km,
+    origem_endereco, destino_endereco, dispatch_status
+  ) VALUES (
+    v_ride_busy, 'Passageiro Teste', v_driver_busy_id, v_driver_busy_id, 'PENDENTE', 28.0, 4.0,
+    'Origem B', 'Destino B', 'ASSIGNED_PENDING_CONFIRMATION'
+  );
+
+  -- 23.2 Motorista 2 estava OFFLINE
+  UPDATE public.motoristas
+  SET work_status = 'OFFLINE', status_operacional = 'OFFLINE', is_online = false
+  WHERE id = v_driver_offline_id;
+
+  INSERT INTO public.rides (
+    id, passenger_id, driver_id, status, fare_amount, distance_km,
+    pickup_lat, pickup_lng, pickup_address, dropoff_lat, dropoff_lng, dropoff_address,
+    payment_method, dispatch_status, dispatched_at
+  ) VALUES (
+    v_ride_offline, v_passenger_id, v_driver_offline_id, 'SEARCHING', 32.0, 5.0,
+    -23.55, -46.63, 'Origem O', -23.56, -46.64, 'Destino O',
+    'PIX', 'ASSIGNED_PENDING_CONFIRMATION', now() - interval '25 minutes'
+  );
+
+  PERFORM set_config('request.jwt.claim.role', 'service_role', true);
+  v_res := public.admin_expire_pending_assignments(15);
+
+  PERFORM test_log('23.1 admin_expire executado com sucesso', (v_res->>'success' = 'true'), 'Esperado success=true');
+  -- Motorista BUSY deve ser liberado para ONLINE/DISPONIVEL
+  PERFORM test_log('23.2 Motorista BUSY liberado para ONLINE', (SELECT work_status FROM public.motoristas WHERE id = v_driver_busy_id) = 'ONLINE', 'Esperado ONLINE');
+  PERFORM test_log('23.3 Motorista BUSY liberado para DISPONIVEL', (SELECT status_operacional FROM public.motoristas WHERE id = v_driver_busy_id) = 'DISPONIVEL', 'Esperado DISPONIVEL');
+  -- Motorista OFFLINE deve PERMANECER OFFLINE
+  PERFORM test_log('23.4 Motorista OFFLINE permaneceu OFFLINE', (SELECT work_status FROM public.motoristas WHERE id = v_driver_offline_id) = 'OFFLINE', 'Esperado OFFLINE');
+
+  -- Limpeza isolada
+  DELETE FROM public.rides WHERE id IN (v_ride_busy, v_ride_offline);
+  DELETE FROM public.corridas WHERE id IN (v_ride_busy, v_ride_offline);
+  UPDATE public.motoristas SET work_status = 'ONLINE', status_operacional = 'ONLINE', is_online = true WHERE id IN (v_driver_busy_id, v_driver_offline_id);
+END $$;
+
+-- ==============================================================================
+-- TEST CASE 24: Rejeição de Reserva sem dispatched_at Válido (dispatched_at IS NULL)
+-- ==============================================================================
+DO $$
+DECLARE
+  v_driver_id uuid := '33333333-3333-3333-3333-333333333333';
+  v_passenger_id uuid := '55555555-5555-5555-5555-555555555555';
+  v_ride_null_disp1 uuid := gen_random_uuid();
+  v_ride_null_disp2 uuid := gen_random_uuid();
+  v_caught boolean := false;
+  v_res jsonb;
+BEGIN
+  -- 24.1 Teste em accept_ride_atomic com dispatched_at IS NULL
+  INSERT INTO public.rides (
+    id, passenger_id, driver_id, status, fare_amount, distance_km,
+    pickup_lat, pickup_lng, pickup_address, dropoff_lat, dropoff_lng, dropoff_address,
+    payment_method, dispatch_status, dispatched_at
+  ) VALUES (
+    v_ride_null_disp1, v_passenger_id, v_driver_id, 'SEARCHING', 25.0, 4.0,
+    -23.55, -46.63, 'Origem ND1', -23.56, -46.64, 'Destino ND1',
+    'PIX', 'ASSIGNED_PENDING_CONFIRMATION', NULL
+  );
+
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  PERFORM set_config('request.jwt.claim.sub', v_driver_id::text, true);
+
+  BEGIN
+    PERFORM public.accept_ride_atomic(v_ride_null_disp1, v_driver_id);
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE '%ASSIGNMENT_EXPIRED%' THEN
+      v_caught := true;
+    END IF;
+  END;
+
+  PERFORM test_log('24.1 accept_ride_atomic rejeita reserva com dispatched_at IS NULL', v_caught, 'Esperado ASSIGNMENT_EXPIRED');
+
+  -- 24.2 Teste em driver_confirm_assigned_ride_atomic com dispatched_at IS NULL
+  INSERT INTO public.rides (
+    id, passenger_id, driver_id, status, fare_amount, distance_km,
+    pickup_lat, pickup_lng, pickup_address, dropoff_lat, dropoff_lng, dropoff_address,
+    payment_method, dispatch_status, dispatched_at
+  ) VALUES (
+    v_ride_null_disp2, v_passenger_id, v_driver_id, 'SEARCHING', 25.0, 4.0,
+    -23.55, -46.63, 'Origem ND2', -23.56, -46.64, 'Destino ND2',
+    'PIX', 'ASSIGNED_PENDING_CONFIRMATION', NULL
+  );
+
+  v_res := public.driver_confirm_assigned_ride_atomic(v_ride_null_disp2, v_driver_id);
+
+  PERFORM test_log('24.2 driver_confirm rejeita reserva com dispatched_at IS NULL', (v_res->>'code' = 'ASSIGNMENT_EXPIRED'), 'Esperado ASSIGNMENT_EXPIRED');
+  PERFORM test_log('24.3 dispatch_status marcado como EXPIRED', (SELECT dispatch_status FROM public.rides WHERE id = v_ride_null_disp2) = 'EXPIRED', 'Esperado EXPIRED');
+  PERFORM test_log('24.4 driver desassociado da corrida', (SELECT driver_id FROM public.rides WHERE id = v_ride_null_disp2) IS NULL, 'Esperado driver_id NULL');
+
+  -- Limpeza isolada
+  DELETE FROM public.rides WHERE id IN (v_ride_null_disp1, v_ride_null_disp2);
+END $$;
+
+-- ==============================================================================
+-- TEST CASE 25: Unificação de Validações em driver_confirm (Elegibilidade e Agenda)
+-- ==============================================================================
+DO $$
+DECLARE
+  v_driver_id uuid := '33333333-3333-3333-3333-333333333333';
+  v_passenger_id uuid := '55555555-5555-5555-5555-555555555555';
+  v_ride_voucher uuid := gen_random_uuid();
+  v_ride_sched_exist uuid := gen_random_uuid();
+  v_ride_sched_conflict uuid := gen_random_uuid();
+  v_res jsonb;
+BEGIN
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  PERFORM set_config('request.jwt.claim.sub', v_driver_id::text, true);
+
+  -- 25.1 Elegibilidade de Voucher: motorista sem permissao de voucher
+  UPDATE public.motoristas SET recebe_voucher = false WHERE id = v_driver_id;
+
+  INSERT INTO public.rides (
+    id, passenger_id, driver_id, status, fare_amount, distance_km,
+    pickup_lat, pickup_lng, pickup_address, dropoff_lat, dropoff_lng, dropoff_address,
+    payment_method, dispatch_status, dispatched_at
+  ) VALUES (
+    v_ride_voucher, v_passenger_id, v_driver_id, 'SEARCHING', 40.0, 8.0,
+    -23.55, -46.63, 'Origem V', -23.56, -46.64, 'Destino V',
+    'VOUCHER', 'ASSIGNED_PENDING_CONFIRMATION', now()
+  );
+
+  v_res := public.driver_confirm_assigned_ride_atomic(v_ride_voucher, v_driver_id);
+  PERFORM test_log('25.1 driver_confirm rejeita VOUCHER para motorista nao habilitado', (v_res->>'code' = 'PAYMENT_METHOD_NOT_ALLOWED'), 'Esperado PAYMENT_METHOD_NOT_ALLOWED');
+
+  -- Restaura permissão
+  UPDATE public.motoristas SET recebe_voucher = true WHERE id = v_driver_id;
+
+  -- 25.2 Conflito de Agendamento (OVERLAPS) em driver_confirm
+  -- Corrida 1 já confirmada agendada para daqui a 3 horas
+  INSERT INTO public.rides (
+    id, passenger_id, driver_id, status, fare_amount, distance_km,
+    pickup_lat, pickup_lng, pickup_address, dropoff_lat, dropoff_lng, dropoff_address,
+    payment_method, dispatch_status, scheduled_for
+  ) VALUES (
+    v_ride_sched_exist, v_passenger_id, v_driver_id, 'ACCEPTED', 50.0, 10.0,
+    -23.55, -46.63, 'Origem S1', -23.56, -46.64, 'Destino S1',
+    'PIX', 'CONFIRMED', now() + interval '3 hours'
+  );
+
+  -- Corrida 2 com horário conflitante (daqui a 3 horas e 10 minutos)
+  INSERT INTO public.rides (
+    id, passenger_id, driver_id, status, fare_amount, distance_km,
+    pickup_lat, pickup_lng, pickup_address, dropoff_lat, dropoff_lng, dropoff_address,
+    payment_method, dispatch_status, scheduled_for, dispatched_at
+  ) VALUES (
+    v_ride_sched_conflict, v_passenger_id, v_driver_id, 'SEARCHING', 45.0, 8.0,
+    -23.55, -46.63, 'Origem S2', -23.56, -46.64, 'Destino S2',
+    'PIX', 'ASSIGNED_PENDING_CONFIRMATION', now() + interval '3 hours 10 minutes', now()
+  );
+
+  v_res := public.driver_confirm_assigned_ride_atomic(v_ride_sched_conflict, v_driver_id);
+  PERFORM test_log('25.2 driver_confirm rejeita confirmacao com conflito de agenda OVERLAPS', (v_res->>'code' = 'SCHEDULE_CONFLICT'), 'Esperado SCHEDULE_CONFLICT');
+
+  -- Limpeza isolada
+  DELETE FROM public.rides WHERE id IN (v_ride_voucher, v_ride_sched_exist, v_ride_sched_conflict);
+  UPDATE public.motoristas SET work_status = 'ONLINE', status_operacional = 'ONLINE' WHERE id = v_driver_id;
+END $$;
+
+-- ==============================================================================
+-- TEST CASE 26: Agendamento Periódico Seguro e Idempotente (pg_cron)
+-- ==============================================================================
+DO $$
+DECLARE
+  v_res jsonb;
+BEGIN
+  -- Executa limpeza via chamada direta para certificar funcionamento do job payload
+  PERFORM set_config('request.jwt.claim.role', 'service_role', true);
+  v_res := public.admin_expire_pending_assignments(15);
+  PERFORM test_log('26.1 admin_expire_pending_assignments executavel com sucesso', (v_res->>'success' = 'true'), 'Esperado success=true');
+
+  -- Teste de idempotência da lógica de scheduling (sem quebrar caso pg_cron não esteja pré-carregado no cluster)
+  BEGIN
+    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_cron') THEN
+      PERFORM cron.unschedule('cron_admin_expire_pending_assignments')
+      WHERE EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'cron_admin_expire_pending_assignments');
+      PERFORM cron.schedule('cron_admin_expire_pending_assignments', '*/2 * * * *', 'SELECT public.admin_expire_pending_assignments(15);');
+    END IF;
+    PERFORM test_log('26.2 Bloco de agendamento cron idempotente e resiliente', true, 'Esperado sucesso');
+  EXCEPTION WHEN OTHERS THEN
+    PERFORM test_log('26.2 Bloco cron falhou inesperadamente', false, SQLERRM);
+  END;
+END $$;
+
+SELECT 'TODOS OS 26 TESTES DE VALIDAÇÃO DA MIGRATION 015 PASSARAM COM SUCESSO!' as resultado;

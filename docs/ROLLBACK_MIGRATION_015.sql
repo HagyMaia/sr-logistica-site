@@ -222,7 +222,24 @@ DROP INDEX IF EXISTS public.idx_rides_status_dispatch;
 DROP INDEX IF EXISTS public.idx_motoristas_coords;
 DROP INDEX IF EXISTS public.idx_motoristas_online;
 
--- 6. PRESERVAÇÃO INTEGRAL DE DADOS E ESTRUTURAS OPERACIONAIS:
+-- 6. Desativação segura e idempotente do agendamento periódico (pg_cron)
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_cron') THEN
+    BEGIN
+      PERFORM cron.unschedule('cron_admin_expire_pending_assignments')
+      WHERE EXISTS (
+        SELECT 1 FROM cron.job WHERE jobname = 'cron_admin_expire_pending_assignments'
+      );
+      RAISE NOTICE 'Job cron_admin_expire_pending_assignments desativado com sucesso no rollback.';
+    EXCEPTION WHEN OTHERS THEN
+      RAISE NOTICE 'Aviso ao desativar cron job no rollback: %', SQLERRM;
+    END;
+  END IF;
+END;
+$$;
+
+-- 7. PRESERVAÇÃO INTEGRAL DE DADOS E ESTRUTURAS OPERACIONAIS:
 -- NOTA DE AUDITORIA DBA:
 -- NENHUMA coluna é excluída (ZERO comandos DROP COLUMN).
 -- As colunas scheduled_for, dispatch_mode, dispatch_status, reassignment_reason,
