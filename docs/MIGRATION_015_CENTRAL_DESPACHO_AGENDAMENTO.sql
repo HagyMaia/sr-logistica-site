@@ -3,6 +3,7 @@
 -- SR Logística: Admin Dispatch, Agendamento Futuro e Geolocalização
 -- Compatibilidade Estrita: Preserva 100% da Migration 014 e triggers anti-tampering
 -- Concorrência: Serialização por SELECT ... FOR UPDATE e OVERLAPS dinâmico de intervalos
+-- Auditoria de DBA: Zero timezone('utc', now()) em timestamptz, zero DROP COLUMN em rollback
 -- ==============================================================================
 
 BEGIN;
@@ -12,6 +13,7 @@ BEGIN;
 -- ------------------------------------------------------------------------------
 ALTER TABLE public.rides ADD COLUMN IF NOT EXISTS scheduled_for timestamptz;
 ALTER TABLE public.rides ADD COLUMN IF NOT EXISTS dispatch_mode text DEFAULT 'MANUAL';
+ALTER TABLE public.rides ADD COLUMN IF NOT EXISTS dispatch_status text DEFAULT 'IDLE';
 ALTER TABLE public.rides ADD COLUMN IF NOT EXISTS reassignment_reason text;
 ALTER TABLE public.rides ADD COLUMN IF NOT EXISTS previous_driver_id uuid;
 ALTER TABLE public.rides ADD COLUMN IF NOT EXISTS dispatched_by uuid;
@@ -26,6 +28,7 @@ CREATE INDEX IF NOT EXISTS idx_rides_status_dispatch ON public.rides (status, dr
 -- ------------------------------------------------------------------------------
 ALTER TABLE public.corridas ADD COLUMN IF NOT EXISTS scheduled_for timestamptz;
 ALTER TABLE public.corridas ADD COLUMN IF NOT EXISTS dispatch_mode text DEFAULT 'MANUAL';
+ALTER TABLE public.corridas ADD COLUMN IF NOT EXISTS dispatch_status text DEFAULT 'IDLE';
 ALTER TABLE public.corridas ADD COLUMN IF NOT EXISTS reassignment_reason text;
 ALTER TABLE public.corridas ADD COLUMN IF NOT EXISTS previous_driver_id uuid;
 
@@ -44,34 +47,50 @@ CREATE INDEX IF NOT EXISTS idx_motoristas_coords ON public.motoristas (latitude,
 CREATE INDEX IF NOT EXISTS idx_motoristas_online ON public.motoristas (is_online, status, work_status);
 
 -- ------------------------------------------------------------------------------
--- Trigger para sincronização bidirecional entre (latitude, longitude) e (lat, lng)
--- e atualização contínua de last_location_at (previne duplicidade e divergência)
+-- Trigger para sincronização bidirecional entre (latitude, longitude) e (lat, lng),
+-- validação de limites geográficos (-90..90, -180..180) e atualização de telemetria
+-- mesmo quando o motorista estiver parado (heartbeat ping)
 -- ------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.trg_motoristas_location_sync_and_timestamp()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 BEGIN
-  -- Sincroniza latitude <-> lat
-  IF NEW.latitude IS NOT NULL AND (NEW.lat IS NULL OR NEW.latitude IS DISTINCT FROM OLD.latitude) THEN
+  -- 1. Sincronização e validação de latitude
+  IF NEW.latitude IS NOT NULL THEN
+    IF NEW.latitude < -90.0 OR NEW.latitude > 90.0 THEN
+      RAISE EXCEPTION 'INVALID_LATITUDE: Latitude fora dos limites (-90 a 90): %', NEW.latitude;
+    END IF;
     NEW.lat := NEW.latitude;
-  ELSIF NEW.lat IS NOT NULL AND (NEW.latitude IS NULL OR NEW.lat IS DISTINCT FROM OLD.lat) THEN
+  ELSIF NEW.lat IS NOT NULL THEN
+    IF NEW.lat < -90.0 OR NEW.lat > 90.0 THEN
+      RAISE EXCEPTION 'INVALID_LATITUDE: Lat fora dos limites (-90 a 90): %', NEW.lat;
+    END IF;
     NEW.latitude := NEW.lat;
   END IF;
 
-  -- Sincroniza longitude <-> lng
-  IF NEW.longitude IS NOT NULL AND (NEW.lng IS NULL OR NEW.longitude IS DISTINCT FROM OLD.longitude) THEN
+  -- 2. Sincronização e validação de longitude
+  IF NEW.longitude IS NOT NULL THEN
+    IF NEW.longitude < -180.0 OR NEW.longitude > 180.0 THEN
+      RAISE EXCEPTION 'INVALID_LONGITUDE: Longitude fora dos limites (-180 a 180): %', NEW.longitude;
+    END IF;
     NEW.lng := NEW.longitude;
-  ELSIF NEW.lng IS NOT NULL AND (NEW.longitude IS NULL OR NEW.lng IS DISTINCT FROM OLD.lng) THEN
+  ELSIF NEW.lng IS NOT NULL THEN
+    IF NEW.lng < -180.0 OR NEW.lng > 180.0 THEN
+      RAISE EXCEPTION 'INVALID_LONGITUDE: Lng fora dos limites (-180 a 180): %', NEW.lng;
+    END IF;
     NEW.longitude := NEW.lng;
   END IF;
 
-  -- Atualiza timestamp de telemetria se qualquer coordenada mudou
-  IF (NEW.latitude IS DISTINCT FROM OLD.latitude) 
-     OR (NEW.longitude IS DISTINCT FROM OLD.longitude)
-     OR (NEW.lat IS DISTINCT FROM OLD.lat)
-     OR (NEW.lng IS DISTINCT FROM OLD.lng) THEN
-    NEW.last_location_at := timezone('utc'::text, now());
+  -- 3. Atualização de timestamp de telemetria:
+  -- Se o cliente enviou explicitamente last_location_at e ele é válido, preserva.
+  -- Se as coordenadas estão presentes, atualiza para now() (mesmo se o motorista estiver parado).
+  IF NEW.last_location_at IS NOT NULL AND NEW.last_location_at IS DISTINCT FROM OLD.last_location_at THEN
+    IF NEW.last_location_at > (now() + interval '5 minutes') THEN
+      NEW.last_location_at := now();
+    END IF;
+  ELSIF (NEW.latitude IS NOT NULL AND NEW.longitude IS NOT NULL) THEN
+    NEW.last_location_at := now();
   END IF;
 
   RETURN NEW;
@@ -91,7 +110,8 @@ CREATE OR REPLACE FUNCTION public.admin_dispatch_ride_atomic(
   p_ride_id uuid,
   p_driver_id uuid,
   p_dispatch_mode text DEFAULT 'MANUAL',
-  p_scheduled_for timestamptz DEFAULT NULL
+  p_scheduled_for timestamptz DEFAULT NULL,
+  p_auto_confirm boolean DEFAULT true
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -105,11 +125,13 @@ DECLARE
   v_driver RECORD;
   v_conflict RECORD;
   v_active_conflict RECORD;
-  v_now timestamptz := timezone('utc'::text, now());
+  v_now timestamptz := now();
   v_trip_start timestamptz;
   v_trip_end timestamptz;
   v_duration_min int;
   v_buffer_interval interval := interval '15 minutes';
+  v_target_status public.ride_status;
+  v_target_dispatch_status text;
 BEGIN
   -- 1. Verificação estrita de privilégios de administrador (Migration 014)
   v_is_admin := (
@@ -139,16 +161,33 @@ BEGIN
     );
   END IF;
 
-  -- Impedir atribuição de corrida já finalizada ou cancelada
-  IF v_ride.status::text IN ('COMPLETED', 'CANCELLED') THEN
+  -- Validação estrita de máquina de estados: não sobrescrever viagens em andamento ou finalizadas
+  IF v_ride.status::text IN ('ARRIVED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED') THEN
     RETURN jsonb_build_object(
       'success', false,
       'code', 'INVALID_RIDE_STATE',
-      'message', format('Não é possível despachar corrida no status terminal %s.', v_ride.status)
+      'message', format('Não é permitido despachar corrida no status %s.', v_ride.status)
     );
   END IF;
 
-  -- 3. Lock pessimista do motorista em public.motoristas (Prevenção de Deadlocks e Concorrência Simultânea)
+  -- Se já possuir motorista atribuído ou status ACCEPTED, exige reatribuição administrativa
+  IF v_ride.status::text = 'ACCEPTED' OR (v_ride.driver_id IS NOT NULL AND v_ride.driver_id <> p_driver_id) THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'code', 'RIDE_ALREADY_ASSIGNED',
+      'message', format('A corrida #%s já possui o motorista %s atribuído. Para alterar o motorista, utilize a reatribuição administrativa com justificativa.', substr(p_ride_id::text, 1, 8), v_ride.driver_id)
+    );
+  END IF;
+
+  IF v_ride.status::text <> 'SEARCHING' THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'code', 'INVALID_RIDE_STATE',
+      'message', format('Apenas corridas com status SEARCHING podem ser despachadas diretamente (status atual: %s).', v_ride.status)
+    );
+  END IF;
+
+  -- 3. Lock pessimista do motorista em public.motoristas
   SELECT * INTO v_driver
   FROM public.motoristas
   WHERE id = p_driver_id
@@ -170,9 +209,9 @@ BEGIN
     );
   END IF;
 
-  -- 4. Cálculo dinâmico de janela da viagem (Duração estimada + deslocamento + margem operacional)
-  v_trip_start := COALESCE(p_scheduled_for, v_now);
-  IF p_scheduled_for IS NOT NULL AND p_scheduled_for < (v_now - interval '5 minutes') THEN
+  -- 4. Cálculo dinâmico de janela da viagem
+  v_trip_start := COALESCE(p_scheduled_for, v_ride.scheduled_for, v_now);
+  IF p_scheduled_for IS NOT NULL AND p_scheduled_for < v_now THEN
     RETURN jsonb_build_object(
       'success', false,
       'code', 'PAST_SCHEDULE_TIME',
@@ -187,9 +226,34 @@ BEGIN
   );
   v_trip_end := v_trip_start + (v_duration_min || ' minutes')::interval + v_buffer_interval;
 
-  -- 5. Validação de Conflitos de Agenda
+  -- 5. Validação de Conflitos de Agenda e Disponibilidade Operacional
   -- 5A: Conflito com corrida ativa imediata do motorista
   IF v_trip_start <= (v_now + interval '30 minutes') THEN
+    -- Validação de presença e telemetria para despacho imediato
+    IF UPPER(TRIM(COALESCE(v_driver.work_status, ''))) IN ('BUSY', 'OFFLINE') THEN
+      RETURN jsonb_build_object(
+        'success', false,
+        'code', 'DRIVER_NOT_AVAILABLE',
+        'message', format('Motorista indisponível para despacho imediato (work_status: %s).', v_driver.work_status)
+      );
+    END IF;
+
+    IF v_driver.latitude IS NULL OR v_driver.longitude IS NULL THEN
+      RETURN jsonb_build_object(
+        'success', false,
+        'code', 'DRIVER_NO_GPS',
+        'message', 'Motorista não possui coordenadas de GPS cadastradas para despacho imediato.'
+      );
+    END IF;
+
+    IF v_driver.last_location_at IS NOT NULL AND v_driver.last_location_at < (v_now - interval '60 minutes') THEN
+      RETURN jsonb_build_object(
+        'success', false,
+        'code', 'DRIVER_GPS_STALE',
+        'message', 'Telemetria de localização do motorista desatualizada há mais de 60 minutos.'
+      );
+    END IF;
+
     SELECT id, status, created_at, distance_km INTO v_active_conflict
     FROM public.rides
     WHERE driver_id = p_driver_id
@@ -202,7 +266,7 @@ BEGIN
       RETURN jsonb_build_object(
         'success', false,
         'code', 'DRIVER_CURRENTLY_BUSY',
-        'message', format('Motorista já está em atendimento ativo na corrida #%s (status: %s). Aguarde a conclusão da viagem.', substr(v_active_conflict.id::text, 1, 8), v_active_conflict.status)
+        'message', format('Motorista já está em atendimento ativo na corrida #%s (status: %s).', substr(v_active_conflict.id::text, 1, 8), v_active_conflict.status)
       );
     END IF;
   END IF;
@@ -212,7 +276,7 @@ BEGIN
   FROM public.rides
   WHERE driver_id = p_driver_id
     AND id <> p_ride_id
-    AND status::text IN ('ACCEPTED', 'ASSIGNED', 'ARRIVED', 'IN_PROGRESS')
+    AND status::text IN ('ACCEPTED', 'ARRIVED', 'IN_PROGRESS')
     AND scheduled_for IS NOT NULL
     AND (
       scheduled_for,
@@ -224,43 +288,49 @@ BEGIN
     RETURN jsonb_build_object(
       'success', false,
       'code', 'SCHEDULE_CONFLICT',
-      'message', format('Conflito de agenda: O motorista já possui a corrida #%s agendada para %s com sobreposição estimada de horário.', substr(v_conflict.id::text, 1, 8), to_char(v_conflict.scheduled_for, 'DD/MM/YYYY HH24:MI'))
+      'message', format('Conflito de agenda: O motorista já possui a corrida #%s agendada para %s com sobreposição de horário.', substr(v_conflict.id::text, 1, 8), to_char(v_conflict.scheduled_for, 'DD/MM/YYYY HH24:MI'))
     );
   END IF;
 
   -- 6. Habilita flag atômica para validação das triggers da Migration 014
   PERFORM set_config('app.atomic_accept', 'true', true);
 
-  -- 7. Atualização atômica em public.rides
+  -- 7. Define status conforme modo de confirmação (auto-confirmação admin vs pendente de confirmação)
+  IF p_auto_confirm THEN
+    v_target_status := 'ACCEPTED'::public.ride_status;
+    v_target_dispatch_status := 'CONFIRMED';
+  ELSE
+    v_target_status := 'SEARCHING'::public.ride_status;
+    v_target_dispatch_status := 'ASSIGNED_PENDING_CONFIRMATION';
+  END IF;
+
+  -- 8. Atualização atômica em public.rides
   UPDATE public.rides
   SET
     driver_id = p_driver_id,
-    driver_name = COALESCE(v_driver.nome_social, v_driver.nome, v_driver.nome_completo, 'Motorista SR'),
-    driver_phone = COALESCE(v_driver.telefone, v_driver.whatsapp, ''),
-    driver_vehicle = CONCAT_WS(' ', v_driver.marca_veiculo, v_driver.modelo_veiculo, CASE WHEN v_driver.placa_veiculo IS NOT NULL THEN '• ' || v_driver.placa_veiculo ELSE '' END),
-    driver_rating = v_driver.rating,
-    status = 'ACCEPTED'::public.ride_status,
-    accepted_at = COALESCE(accepted_at, v_now),
-    scheduled_for = p_scheduled_for,
+    status = v_target_status,
+    scheduled_for = COALESCE(p_scheduled_for, scheduled_for),
     dispatch_mode = UPPER(TRIM(COALESCE(p_dispatch_mode, 'MANUAL'))),
+    dispatch_status = v_target_dispatch_status,
     dispatched_by = v_caller_id,
     dispatched_at = v_now,
     updated_at = v_now
   WHERE id = p_ride_id;
 
-  -- 8. Sincronização atômica em public.corridas
+  -- 9. Sincronização atômica em public.corridas
   UPDATE public.corridas
   SET
     motorista_id = p_driver_id,
     driver_id = p_driver_id,
-    status = 'ACEITA',
-    scheduled_for = p_scheduled_for,
+    status = CASE WHEN p_auto_confirm THEN 'ACEITA' ELSE 'PENDENTE' END,
+    scheduled_for = COALESCE(p_scheduled_for, scheduled_for),
     dispatch_mode = UPPER(TRIM(COALESCE(p_dispatch_mode, 'MANUAL'))),
+    dispatch_status = v_target_dispatch_status,
     updated_at = v_now
-  WHERE id = p_ride_id OR ride_id = p_ride_id;
+  WHERE id = p_ride_id;
 
-  -- 9. Atualização de status operacional do motorista (se despacho imediato)
-  IF p_scheduled_for IS NULL OR p_scheduled_for <= (v_now + interval '10 minutes') THEN
+  -- 10. Atualização de status operacional do motorista (se despacho imediato confirmado)
+  IF p_auto_confirm AND (p_scheduled_for IS NULL OR p_scheduled_for <= (v_now + interval '10 minutes')) THEN
     UPDATE public.motoristas
     SET work_status = 'BUSY', status_operacional = 'EM_CORRIDA'
     WHERE id = p_driver_id;
@@ -273,7 +343,8 @@ BEGIN
     'ride_id', p_ride_id,
     'driver_id', p_driver_id,
     'driver_name', COALESCE(v_driver.nome_social, v_driver.nome, v_driver.nome_completo),
-    'status', 'ACCEPTED',
+    'status', v_target_status::text,
+    'dispatch_status', v_target_dispatch_status,
     'scheduled_for', p_scheduled_for
   );
 END;
@@ -300,7 +371,7 @@ DECLARE
   v_old_driver_id uuid;
   v_active_conflict RECORD;
   v_conflict RECORD;
-  v_now timestamptz := timezone('utc'::text, now());
+  v_now timestamptz := now();
   v_trip_start timestamptz;
   v_trip_end timestamptz;
   v_duration_min int;
@@ -347,6 +418,15 @@ BEGIN
     );
   END IF;
 
+  -- Impedir reatribuição para o mesmo motorista
+  IF v_ride.driver_id = p_new_driver_id THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'code', 'SAME_DRIVER_ASSIGNED',
+      'message', 'O motorista selecionado já é o responsável atual por esta corrida.'
+    );
+  END IF;
+
   -- 3. Lock pessimista do novo motorista
   SELECT * INTO v_new_driver
   FROM public.motoristas
@@ -367,6 +447,14 @@ BEGIN
   v_trip_end := v_trip_start + (v_duration_min || ' minutes')::interval + v_buffer_interval;
 
   IF v_trip_start <= (v_now + interval '30 minutes') THEN
+    IF UPPER(TRIM(COALESCE(v_new_driver.work_status, ''))) IN ('BUSY', 'OFFLINE') THEN
+      RETURN jsonb_build_object(
+        'success', false,
+        'code', 'NEW_DRIVER_BUSY',
+        'message', format('O novo motorista está indisponível para atendimento imediato (work_status: %s).', v_new_driver.work_status)
+      );
+    END IF;
+
     SELECT id, status INTO v_active_conflict
     FROM public.rides
     WHERE driver_id = p_new_driver_id
@@ -388,7 +476,7 @@ BEGIN
   FROM public.rides
   WHERE driver_id = p_new_driver_id
     AND id <> p_ride_id
-    AND status::text IN ('ACCEPTED', 'ASSIGNED', 'ARRIVED', 'IN_PROGRESS')
+    AND status::text IN ('ACCEPTED', 'ARRIVED', 'IN_PROGRESS')
     AND scheduled_for IS NOT NULL
     AND (
       scheduled_for,
@@ -413,12 +501,9 @@ BEGIN
   SET
     previous_driver_id = v_old_driver_id,
     driver_id = p_new_driver_id,
-    driver_name = COALESCE(v_new_driver.nome_social, v_new_driver.nome, v_new_driver.nome_completo, 'Motorista SR'),
-    driver_phone = COALESCE(v_new_driver.telefone, v_new_driver.whatsapp, ''),
-    driver_vehicle = CONCAT_WS(' ', v_new_driver.marca_veiculo, v_new_driver.modelo_veiculo, CASE WHEN v_new_driver.placa_veiculo IS NOT NULL THEN '• ' || v_new_driver.placa_veiculo ELSE '' END),
-    driver_rating = v_new_driver.rating,
     reassignment_reason = trim(p_reason),
     status = 'ACCEPTED'::public.ride_status,
+    dispatch_status = 'CONFIRMED',
     dispatched_by = v_caller_id,
     dispatched_at = v_now,
     updated_at = v_now
@@ -431,14 +516,22 @@ BEGIN
     driver_id = p_new_driver_id,
     reassignment_reason = trim(p_reason),
     status = 'ACEITA',
+    dispatch_status = 'CONFIRMED',
     updated_at = v_now
-  WHERE id = p_ride_id OR ride_id = p_ride_id;
+  WHERE id = p_ride_id;
 
-  -- 6. Libera motorista anterior
+  -- 6. Libera motorista anterior APENAS se ele não possuir outras corridas ativas
   IF v_old_driver_id IS NOT NULL AND v_old_driver_id <> p_new_driver_id THEN
-    UPDATE public.motoristas
-    SET work_status = 'AVAILABLE', status_operacional = 'DISPONIVEL'
-    WHERE id = v_old_driver_id;
+    IF NOT EXISTS (
+      SELECT 1 FROM public.rides
+      WHERE driver_id = v_old_driver_id
+        AND id <> p_ride_id
+        AND status::text IN ('ACCEPTED', 'ARRIVED', 'IN_PROGRESS')
+    ) THEN
+      UPDATE public.motoristas
+      SET work_status = 'ONLINE', status_operacional = 'DISPONIVEL'
+      WHERE id = v_old_driver_id;
+    END IF;
   END IF;
 
   -- 7. Ocupa novo motorista se imediato
@@ -476,7 +569,8 @@ CREATE OR REPLACE FUNCTION public.admin_create_and_dispatch_ride_atomic(
   p_pickup_lat numeric DEFAULT NULL,
   p_pickup_lng numeric DEFAULT NULL,
   p_dropoff_lat numeric DEFAULT NULL,
-  p_dropoff_lng numeric DEFAULT NULL
+  p_dropoff_lng numeric DEFAULT NULL,
+  p_auto_confirm boolean DEFAULT true
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -488,17 +582,19 @@ DECLARE
   v_is_admin boolean := false;
   v_passenger RECORD;
   v_driver RECORD;
+  v_empresa RECORD;
   v_active_conflict RECORD;
   v_conflict RECORD;
   v_new_ride_id uuid := gen_random_uuid();
-  v_now timestamptz := timezone('utc'::text, now());
+  v_now timestamptz := now();
   v_initial_status public.ride_status;
+  v_initial_dispatch_status text;
   v_trip_start timestamptz;
   v_trip_end timestamptz;
   v_duration_min int;
   v_buffer_interval interval := interval '15 minutes';
 BEGIN
-  -- 1. Verificação de permissões
+  -- 1. Verificação de permissões de administrador
   v_is_admin := (
     COALESCE(current_setting('request.jwt.claim.role', true), '') = 'service_role'
     OR public.is_admin()
@@ -512,7 +608,20 @@ BEGIN
     );
   END IF;
 
-  -- 2. Validação do passageiro e elegibilidade cadastral/financeira
+  -- 2. Validações financeiras e tarifárias estritas
+  IF p_fare_amount IS NULL OR p_fare_amount <= 0 THEN
+    RETURN jsonb_build_object('success', false, 'code', 'INVALID_FARE_AMOUNT', 'message', 'O valor da tarifa deve ser maior que zero.');
+  END IF;
+
+  IF p_distance_km IS NULL OR p_distance_km <= 0 THEN
+    RETURN jsonb_build_object('success', false, 'code', 'INVALID_DISTANCE', 'message', 'A distância calculada deve ser maior que zero km.');
+  END IF;
+
+  IF p_payment_method IS NULL OR UPPER(TRIM(p_payment_method)) NOT IN ('VOUCHER CORPORATIVO', 'VOUCHER', 'PIX', 'CARTÃO DE CRÉDITO', 'CARTAO DE CREDITO', 'CARTÃO DE DÉBITO', 'CARTAO DE DEBITO', 'DINHEIRO') THEN
+    RETURN jsonb_build_object('success', false, 'code', 'INVALID_PAYMENT_METHOD', 'message', 'Método de pagamento inválido ou não suportado.');
+  END IF;
+
+  -- 3. Validação do passageiro e elegibilidade cadastral/financeira
   SELECT * INTO v_passenger
   FROM public.passageiros
   WHERE id = p_passenger_id::text;
@@ -529,12 +638,13 @@ BEGIN
     );
   END IF;
 
+  -- Validação de Voucher Corporativo (Vínculo e Empresa Ativa)
   IF p_payment_method ILIKE '%voucher%' THEN
     IF v_passenger.voucher_habilitado IS DISTINCT FROM TRUE THEN
       RETURN jsonb_build_object(
         'success', false,
         'code', 'VOUCHER_NOT_ENABLED',
-        'message', 'Passageiro não possui autorização de Voucher Corporativo habilitada.'
+        'message', 'Passageiro não possui autorização de Voucher Corporativo habilitada em seu cadastro.'
       );
     END IF;
 
@@ -546,20 +656,29 @@ BEGIN
       );
     END IF;
 
-    IF EXISTS (
-      SELECT 1 FROM public.empresas_conveniadas
-      WHERE (LOWER(TRIM(name)) = LOWER(TRIM(v_passenger.empresa)) OR LOWER(TRIM(trade_name)) = LOWER(TRIM(v_passenger.empresa)))
-        AND active = false
-    ) THEN
+    SELECT * INTO v_empresa
+    FROM public.empresas_conveniadas
+    WHERE (LOWER(TRIM(name)) = LOWER(TRIM(v_passenger.empresa)) OR LOWER(TRIM(trade_name)) = LOWER(TRIM(v_passenger.empresa)))
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+      RETURN jsonb_build_object(
+        'success', false,
+        'code', 'COMPANY_NOT_FOUND',
+        'message', format('Empresa conveniada "%s" associada ao passageiro não foi encontrada.', v_passenger.empresa)
+      );
+    END IF;
+
+    IF v_empresa.active IS NOT TRUE THEN
       RETURN jsonb_build_object(
         'success', false,
         'code', 'COMPANY_INACTIVE',
-        'message', 'A empresa conveniada associada ao passageiro está inativa ou suspensa.'
+        'message', format('A empresa conveniada "%s" está inativa ou com convênio suspenso.', v_empresa.name)
       );
     END IF;
   END IF;
 
-  -- 3. Validação de coordenadas geográficas reais (sem inventar coordenadas)
+  -- 4. Validação de coordenadas geográficas reais
   IF p_pickup_lat IS NOT NULL AND (p_pickup_lat < -90.0 OR p_pickup_lat > 90.0) THEN
     RETURN jsonb_build_object('success', false, 'code', 'INVALID_COORDINATES', 'message', 'Latitude de embarque inválida (-90 a 90).');
   END IF;
@@ -573,16 +692,24 @@ BEGIN
     RETURN jsonb_build_object('success', false, 'code', 'INVALID_COORDINATES', 'message', 'Longitude de destino inválida (-180 a 180).');
   END IF;
 
-  -- Se for distribuição automática (sem motorista pré-selecionado), coordenadas reais de embarque são obrigatórias
   IF p_driver_id IS NULL AND (p_pickup_lat IS NULL OR p_pickup_lng IS NULL) THEN
     RETURN jsonb_build_object(
       'success', false,
       'code', 'COORDINATES_REQUIRED',
-      'message', 'Coordenadas reais de GPS para o ponto de embarque são obrigatórias para despacho com distribuição automática por proximidade.'
+      'message', 'Coordenadas reais de GPS para o ponto de embarque são obrigatórias para despacho com distribuição automática.'
     );
   END IF;
 
-  -- 3. Se houver motorista selecionado, validar atomicamente com lock
+  -- 5. Se houver agendamento, validar data futura
+  IF p_scheduled_for IS NOT NULL AND p_scheduled_for < v_now THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'code', 'PAST_SCHEDULE_TIME',
+      'message', 'Data/hora de agendamento não pode estar no passado.'
+    );
+  END IF;
+
+  -- 6. Se houver motorista selecionado, validar atomicamente com lock
   IF p_driver_id IS NOT NULL THEN
     SELECT * INTO v_driver
     FROM public.motoristas
@@ -597,12 +724,20 @@ BEGIN
       RETURN jsonb_build_object('success', false, 'code', 'DRIVER_NOT_ELIGIBLE', 'message', 'Motorista selecionado não está ativo/aprovado.');
     END IF;
 
-    -- Conflitos de agenda
+    -- Conflitos de agenda e disponibilidade
     v_trip_start := COALESCE(p_scheduled_for, v_now);
     v_duration_min := COALESCE((CASE WHEN p_distance_km > 0 THEN CEIL(p_distance_km * 3) ELSE 30 END)::int, 30);
     v_trip_end := v_trip_start + (v_duration_min || ' minutes')::interval + v_buffer_interval;
 
     IF v_trip_start <= (v_now + interval '30 minutes') THEN
+      IF UPPER(TRIM(COALESCE(v_driver.work_status, ''))) IN ('BUSY', 'OFFLINE') THEN
+        RETURN jsonb_build_object(
+          'success', false,
+          'code', 'DRIVER_BUSY',
+          'message', format('Motorista indisponível para atendimento imediato (work_status: %s).', v_driver.work_status)
+        );
+      END IF;
+
       SELECT id, status INTO v_active_conflict
       FROM public.rides
       WHERE driver_id = p_driver_id
@@ -614,7 +749,7 @@ BEGIN
         RETURN jsonb_build_object(
           'success', false,
           'code', 'DRIVER_BUSY',
-          'message', format('Motorista já possui atendimento em andamento (#%s). Desmarque o motorista para distribuição automática ou selecione outro.', substr(v_active_conflict.id::text, 1, 8))
+          'message', format('Motorista já possui atendimento em andamento (#%s).', substr(v_active_conflict.id::text, 1, 8))
         );
       END IF;
     END IF;
@@ -622,7 +757,7 @@ BEGIN
     SELECT id, scheduled_for INTO v_conflict
     FROM public.rides
     WHERE driver_id = p_driver_id
-      AND status::text IN ('ACCEPTED', 'ASSIGNED', 'ARRIVED', 'IN_PROGRESS')
+      AND status::text IN ('ACCEPTED', 'ARRIVED', 'IN_PROGRESS')
       AND scheduled_for IS NOT NULL
       AND (
         scheduled_for,
@@ -638,20 +773,26 @@ BEGIN
       );
     END IF;
 
-    v_initial_status := 'ACCEPTED'::public.ride_status;
+    IF p_auto_confirm THEN
+      v_initial_status := 'ACCEPTED'::public.ride_status;
+      v_initial_dispatch_status := 'CONFIRMED';
+    ELSE
+      v_initial_status := 'SEARCHING'::public.ride_status;
+      v_initial_dispatch_status := 'ASSIGNED_PENDING_CONFIRMATION';
+    END IF;
   ELSE
     v_initial_status := 'SEARCHING'::public.ride_status;
+    v_initial_dispatch_status := 'IDLE';
   END IF;
 
-  -- 4. Habilita flag de bypass de segurança para criação controlada por admin
+  -- 7. Habilita flag de bypass de segurança para criação controlada por admin
   PERFORM set_config('app.atomic_accept', 'true', true);
 
-  -- 5. Inserção na tabela public.rides
+  -- 8. Inserção na tabela canônica public.rides
   INSERT INTO public.rides (
     id,
     passenger_id,
     passenger_name,
-    passenger_phone,
     pickup_address,
     pickup_lat,
     pickup_lng,
@@ -663,12 +804,8 @@ BEGIN
     payment_method,
     status,
     driver_id,
-    driver_name,
-    driver_phone,
-    driver_vehicle,
-    driver_rating,
-    accepted_at,
     dispatch_mode,
+    dispatch_status,
     scheduled_for,
     dispatched_by,
     dispatched_at,
@@ -678,7 +815,6 @@ BEGIN
     v_new_ride_id,
     p_passenger_id,
     COALESCE(v_passenger.nome_social, v_passenger.nome, v_passenger.nome_completo, 'Passageiro SR'),
-    COALESCE(v_passenger.telefone, v_passenger.whatsapp, ''),
     p_pickup_address,
     p_pickup_lat,
     p_pickup_lng,
@@ -690,12 +826,8 @@ BEGIN
     p_payment_method,
     v_initial_status,
     p_driver_id,
-    CASE WHEN p_driver_id IS NOT NULL THEN COALESCE(v_driver.nome_social, v_driver.nome, v_driver.nome_completo, 'Motorista SR') ELSE NULL END,
-    CASE WHEN p_driver_id IS NOT NULL THEN COALESCE(v_driver.telefone, v_driver.whatsapp, '') ELSE NULL END,
-    CASE WHEN p_driver_id IS NOT NULL THEN CONCAT_WS(' ', v_driver.marca_veiculo, v_driver.modelo_veiculo, CASE WHEN v_driver.placa_veiculo IS NOT NULL THEN '• ' || v_driver.placa_veiculo ELSE '' END) ELSE NULL END,
-    CASE WHEN p_driver_id IS NOT NULL THEN v_driver.rating ELSE NULL END,
-    CASE WHEN p_driver_id IS NOT NULL THEN v_now ELSE NULL END,
     p_dispatch_mode,
+    v_initial_dispatch_status,
     p_scheduled_for,
     v_caller_id,
     CASE WHEN p_driver_id IS NOT NULL THEN v_now ELSE NULL END,
@@ -703,16 +835,17 @@ BEGIN
     v_now
   );
 
-  -- 6. Atualização complementar em public.corridas (já inserida pelo trigger canônico trg_sync_rides_to_corridas)
+  -- 9. Sincronização em public.corridas (já inserida pelo trigger trg_sync_rides_to_corridas)
   UPDATE public.corridas
   SET
     dispatch_mode = UPPER(TRIM(COALESCE(p_dispatch_mode, 'MANUAL'))),
+    dispatch_status = v_initial_dispatch_status,
     scheduled_for = p_scheduled_for,
     updated_at = v_now
   WHERE id = v_new_ride_id;
 
-  -- 7. Ocupa motorista se imediato
-  IF p_driver_id IS NOT NULL AND (p_scheduled_for IS NULL OR p_scheduled_for <= (v_now + interval '10 minutes')) THEN
+  -- 10. Ocupa motorista se imediato e confirmado
+  IF p_driver_id IS NOT NULL AND p_auto_confirm AND (p_scheduled_for IS NULL OR p_scheduled_for <= (v_now + interval '10 minutes')) THEN
     UPDATE public.motoristas
     SET work_status = 'BUSY', status_operacional = 'EM_CORRIDA'
     WHERE id = p_driver_id;
@@ -724,6 +857,7 @@ BEGIN
     'message', 'Corrida criada e registrada no sistema com sucesso.',
     'ride_id', v_new_ride_id,
     'status', v_initial_status::text,
+    'dispatch_status', v_initial_dispatch_status,
     'driver_id', p_driver_id,
     'scheduled_for', p_scheduled_for
   );
@@ -731,15 +865,187 @@ END;
 $$;
 
 -- ------------------------------------------------------------------------------
--- 7. PERMISSÕES DE EXECUÇÃO
+-- 7. RPCs OPERACIONAIS DO MOTORISTA: CONFIRMAÇÃO E RECUSA DE ATRIBUIÇÃO
 -- ------------------------------------------------------------------------------
-REVOKE ALL ON FUNCTION public.admin_dispatch_ride_atomic(uuid, uuid, text, timestamptz) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.admin_dispatch_ride_atomic(uuid, uuid, text, timestamptz) TO authenticated, service_role;
+
+-- Confirmação de corrida reservada administrativamente
+CREATE OR REPLACE FUNCTION public.driver_confirm_assigned_ride_atomic(
+  p_ride_id uuid,
+  p_driver_id uuid
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth, pg_temp
+AS $$
+DECLARE
+  v_caller_id uuid := auth.uid();
+  v_ride RECORD;
+  v_now timestamptz := now();
+BEGIN
+  IF v_caller_id IS NULL THEN
+    RETURN jsonb_build_object('success', false, 'code', 'AUTH_REQUIRED', 'message', 'Autenticação necessária.');
+  END IF;
+
+  IF v_caller_id <> p_driver_id AND NOT public.is_admin() THEN
+    RETURN jsonb_build_object('success', false, 'code', 'FORBIDDEN', 'message', 'Não autorizado a confirmar por outro motorista.');
+  END IF;
+
+  SELECT * INTO v_ride
+  FROM public.rides
+  WHERE id = p_ride_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('success', false, 'code', 'RIDE_NOT_FOUND', 'message', 'Corrida não encontrada.');
+  END IF;
+
+  IF v_ride.driver_id IS DISTINCT FROM p_driver_id THEN
+    RETURN jsonb_build_object('success', false, 'code', 'NOT_ASSIGNED_TO_YOU', 'message', 'Esta corrida não está atribuída a você.');
+  END IF;
+
+  IF v_ride.status::text = 'ACCEPTED' AND v_ride.dispatch_status = 'CONFIRMED' THEN
+    RETURN jsonb_build_object('success', true, 'code', 'ALREADY_CONFIRMED', 'message', 'Corrida já confirmada.', 'ride_id', p_ride_id);
+  END IF;
+
+  IF v_ride.status::text IN ('COMPLETED', 'CANCELLED') THEN
+    RETURN jsonb_build_object('success', false, 'code', 'INVALID_RIDE_STATE', 'message', 'Corrida já finalizada ou cancelada.');
+  END IF;
+
+  PERFORM set_config('app.atomic_accept', 'true', true);
+
+  UPDATE public.rides
+  SET
+    status = 'ACCEPTED'::public.ride_status,
+    dispatch_status = 'CONFIRMED',
+    updated_at = v_now
+  WHERE id = p_ride_id;
+
+  UPDATE public.corridas
+  SET
+    status = 'ACEITA',
+    dispatch_status = 'CONFIRMED',
+    updated_at = v_now
+  WHERE id = p_ride_id;
+
+  UPDATE public.motoristas
+  SET work_status = 'BUSY', status_operacional = 'EM_CORRIDA', updated_at = v_now
+  WHERE id = p_driver_id;
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'code', 'ASSIGNMENT_CONFIRMED',
+    'message', 'Corrida confirmada com sucesso pelo motorista.',
+    'ride_id', p_ride_id,
+    'driver_id', p_driver_id,
+    'status', 'ACCEPTED'
+  );
+END;
+$$;
+
+-- Recusa de corrida reservada administrativamente (libera para reatribuição)
+CREATE OR REPLACE FUNCTION public.driver_reject_assigned_ride_atomic(
+  p_ride_id uuid,
+  p_driver_id uuid,
+  p_reason text DEFAULT 'Motorista recusou a solicitação'
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth, pg_temp
+AS $$
+DECLARE
+  v_caller_id uuid := auth.uid();
+  v_ride RECORD;
+  v_now timestamptz := now();
+BEGIN
+  IF v_caller_id IS NULL THEN
+    RETURN jsonb_build_object('success', false, 'code', 'AUTH_REQUIRED', 'message', 'Autenticação necessária.');
+  END IF;
+
+  IF v_caller_id <> p_driver_id AND NOT public.is_admin() THEN
+    RETURN jsonb_build_object('success', false, 'code', 'FORBIDDEN', 'message', 'Não autorizado a recusar por outro motorista.');
+  END IF;
+
+  SELECT * INTO v_ride
+  FROM public.rides
+  WHERE id = p_ride_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('success', false, 'code', 'RIDE_NOT_FOUND', 'message', 'Corrida não encontrada.');
+  END IF;
+
+  IF v_ride.driver_id IS DISTINCT FROM p_driver_id THEN
+    RETURN jsonb_build_object('success', false, 'code', 'NOT_ASSIGNED_TO_YOU', 'message', 'Esta corrida não está atribuída a você.');
+  END IF;
+
+  IF v_ride.status::text IN ('IN_PROGRESS', 'COMPLETED', 'CANCELLED') THEN
+    RETURN jsonb_build_object('success', false, 'code', 'INVALID_RIDE_STATE', 'message', 'Não é possível recusar corrida em andamento ou concluída.');
+  END IF;
+
+  PERFORM set_config('app.atomic_accept', 'true', true);
+
+  UPDATE public.rides
+  SET
+    previous_driver_id = p_driver_id,
+    driver_id = NULL,
+    status = 'SEARCHING'::public.ride_status,
+    dispatch_status = 'REJECTED_BY_DRIVER',
+    reassignment_reason = trim(p_reason),
+    updated_at = v_now
+  WHERE id = p_ride_id;
+
+  UPDATE public.corridas
+  SET
+    previous_driver_id = p_driver_id,
+    motorista_id = NULL,
+    driver_id = NULL,
+    status = 'PENDENTE',
+    dispatch_status = 'REJECTED_BY_DRIVER',
+    reassignment_reason = trim(p_reason),
+    updated_at = v_now
+  WHERE id = p_ride_id;
+
+  -- Libera o motorista caso ele não possua outro atendimento
+  IF NOT EXISTS (
+    SELECT 1 FROM public.rides
+    WHERE driver_id = p_driver_id
+      AND id <> p_ride_id
+      AND status::text IN ('ACCEPTED', 'ARRIVED', 'IN_PROGRESS')
+  ) THEN
+    UPDATE public.motoristas
+    SET work_status = 'ONLINE', status_operacional = 'DISPONIVEL', updated_at = v_now
+    WHERE id = p_driver_id;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'code', 'ASSIGNMENT_REJECTED',
+    'message', 'Atribuição recusada pelo motorista. Corrida retornada para a fila de despacho.',
+    'ride_id', p_ride_id,
+    'rejected_driver_id', p_driver_id,
+    'status', 'SEARCHING'
+  );
+END;
+$$;
+
+-- ------------------------------------------------------------------------------
+-- 8. PERMISSÕES DE EXECUÇÃO
+-- ------------------------------------------------------------------------------
+REVOKE ALL ON FUNCTION public.admin_dispatch_ride_atomic(uuid, uuid, text, timestamptz, boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.admin_dispatch_ride_atomic(uuid, uuid, text, timestamptz, boolean) TO authenticated, service_role;
 
 REVOKE ALL ON FUNCTION public.admin_reassign_ride_atomic(uuid, uuid, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.admin_reassign_ride_atomic(uuid, uuid, text) TO authenticated, service_role;
 
-REVOKE ALL ON FUNCTION public.admin_create_and_dispatch_ride_atomic(uuid, text, text, numeric, numeric, text, uuid, text, timestamptz, numeric, numeric, numeric, numeric) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.admin_create_and_dispatch_ride_atomic(uuid, text, text, numeric, numeric, text, uuid, text, timestamptz, numeric, numeric, numeric, numeric) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.admin_create_and_dispatch_ride_atomic(uuid, text, text, numeric, numeric, text, uuid, text, timestamptz, numeric, numeric, numeric, numeric, boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.admin_create_and_dispatch_ride_atomic(uuid, text, text, numeric, numeric, text, uuid, text, timestamptz, numeric, numeric, numeric, numeric, boolean) TO authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.driver_confirm_assigned_ride_atomic(uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.driver_confirm_assigned_ride_atomic(uuid, uuid) TO authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.driver_reject_assigned_ride_atomic(uuid, uuid, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.driver_reject_assigned_ride_atomic(uuid, uuid, text) TO authenticated, service_role;
 
 COMMIT;
