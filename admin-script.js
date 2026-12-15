@@ -1176,6 +1176,12 @@ function switchView(viewId) {
     loadEmpresas();
   } else if (viewId === "dispatch") {
     loadDispatchRides();
+    setTimeout(() => {
+      const mapContainer = document.getElementById("dispatch-map-container");
+      if (mapContainer && !mapContainer.classList.contains("hidden") && dispatchMap) {
+        dispatchMap.invalidateSize();
+      }
+    }, 200);
   }
 
   // Fecha o menu mobile ao navegar
@@ -1194,6 +1200,7 @@ async function loadAllData() {
     loadEmpresas(),
     loadPosts(),
     loadCorridasReports(),
+    loadDispatchRides(),
   ]);
 }
 
@@ -4582,6 +4589,10 @@ function escapeHtml(text) {
     .replace(/'/g, "&#039;");
 }
 
+function escapeHTML(text) {
+  return escapeHtml(text);
+}
+
 let activeModalRideId = null;
 
 // --- ABA: RELATÓRIOS DE CORRIDAS E FATURAMENTO CONSOLIDADO ---
@@ -5760,7 +5771,11 @@ function setupDispatchModule() {
       if (toggleMapText) toggleMapText.textContent = "Ocultar Mapa";
       setTimeout(() => {
         initOrUpdateDispatchMap();
-      }, 100);
+        if (dispatchMap) dispatchMap.invalidateSize();
+      }, 150);
+      setTimeout(() => {
+        if (dispatchMap) dispatchMap.invalidateSize();
+      }, 400);
     } else {
       mapContainer.classList.add("hidden");
       if (toggleMapText) toggleMapText.textContent = "Ver Mapa da Frota";
@@ -6314,6 +6329,17 @@ function initOrUpdateDispatchMap() {
       `);
       dispatchMapMarkers.push(marker);
     });
+
+  setTimeout(() => {
+    if (dispatchMap) dispatchMap.invalidateSize();
+  }, 100);
+}
+
+// Invalida tamanho do mapa no redimensionamento da janela
+if (typeof window !== "undefined") {
+  window.addEventListener("resize", () => {
+    if (dispatchMap) dispatchMap.invalidateSize();
+  });
 }
 
 function centerMapOnRide(rideId) {
@@ -6329,11 +6355,14 @@ function centerMapOnRide(rideId) {
 
   setTimeout(() => {
     initOrUpdateDispatchMap();
-    if (dispatchMap && ride.pickup_lat && ride.pickup_lng) {
-      dispatchMap.setView([Number(ride.pickup_lat), Number(ride.pickup_lng)], 14);
-      mapContainer?.scrollIntoView({ behavior: "smooth" });
+    if (dispatchMap) {
+      dispatchMap.invalidateSize();
+      if (ride.pickup_lat && ride.pickup_lng) {
+        dispatchMap.setView([Number(ride.pickup_lat), Number(ride.pickup_lng)], 14);
+      }
     }
-  }, 100);
+    mapContainer?.scrollIntoView({ behavior: "smooth" });
+  }, 150);
 }
 
 /**
@@ -6687,7 +6716,7 @@ async function confirmDispatchAssignment() {
 /**
  * Abre o modal de cadastro de nova corrida administrativa
  */
-function openNewDispatchModal() {
+async function openNewDispatchModal() {
   const modal = document.getElementById("new-dispatch-ride-modal");
   const passSelect = document.getElementById("new-ride-passenger-select");
   const driverSelect = document.getElementById("new-ride-driver-select");
@@ -6695,19 +6724,41 @@ function openNewDispatchModal() {
 
   if (feedback) feedback.innerHTML = "";
 
+  // Garante carregamento das listas caso os caches estejam vazios
+  if ((!passageirosCache || passageirosCache.length === 0) && typeof loadPassageiros === "function") {
+    await loadPassageiros();
+  }
+  if ((!motoristasCache || motoristasCache.length === 0) && typeof loadMotoristas === "function") {
+    await loadMotoristas();
+  }
+
   if (passSelect) {
-    passSelect.innerHTML = '<option value="">Selecione um passageiro cadastrado...</option>' +
-      passageirosCache
-        .filter((p) => ["Aprovado", "APROVADO", "Ativo", "ATIVO"].includes(p.status) || p.is_approved)
-        .map((p) => `<option value="${p.id}">${escapeHTML(p.nome_social || p.nome || p.nome_completo || "Passageiro")} • ${escapeHTML(p.empresa || "SR Convênio")}</option>`)
+    const activePass = (passageirosCache || []).filter(
+      (p) => ["Aprovado", "APROVADO", "Ativo", "ATIVO"].includes(p.status) || p.is_approved === true
+    );
+    const passList = activePass.length > 0 ? activePass : (passageirosCache || []);
+    passSelect.innerHTML =
+      '<option value="">Selecione um passageiro cadastrado...</option>' +
+      passList
+        .map(
+          (p) =>
+            `<option value="${p.id}">${escapeHTML(p.nome_social || p.nome || p.nome_completo || "Passageiro")} • ${escapeHTML(p.empresa || p.company || "SR Convênio")}</option>`
+        )
         .join("");
   }
 
   if (driverSelect) {
-    driverSelect.innerHTML = '<option value="">Deixar em busca (Distribuição Automática / Posterior)</option>' +
-      motoristasCache
-        .filter((d) => ["Aprovado", "APROVADO", "Ativo", "ATIVO"].includes(d.status))
-        .map((d) => `<option value="${d.id}">${escapeHTML(d.nome_social || d.nome || d.nome_completo || "Motorista")} • ${escapeHTML(d.modelo_veiculo || "Veículo")} (${escapeHTML(d.placa_veiculo || "—")})</option>`)
+    const activeDrivers = (motoristasCache || []).filter(
+      (d) => ["Aprovado", "APROVADO", "Ativo", "ATIVO"].includes(d.status) || d.is_online === true
+    );
+    const driverList = activeDrivers.length > 0 ? activeDrivers : (motoristasCache || []);
+    driverSelect.innerHTML =
+      '<option value="">Deixar em busca (Distribuição Automática / Posterior)</option>' +
+      driverList
+        .map(
+          (d) =>
+            `<option value="${d.id}">${escapeHTML(d.nome_social || d.nome || d.nome_completo || "Motorista")} • ${escapeHTML(d.modelo_veiculo || "Veículo")} (${escapeHTML(d.placa_veiculo || "—")})</option>`
+        )
         .join("");
   }
 

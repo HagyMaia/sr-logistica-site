@@ -420,5 +420,25 @@ textarea { min-height: 125px; resize: vertical; }
     border: 1px solid #fecdd3;
 }
 
+/* Leaflet Map e Central de Despacho */
+#dispatch-map {
+    height: 440px;
+    min-height: 400px;
+    width: 100%;
+    position: relative;
+    border-radius: 10px;
+    background: #f1f5f9;
+}
+
+#dispatch-map img.leaflet-tile {
+    max-width: none !important;
+    max-height: none !important;
+}
+
+.leaflet-container {
+    font-family: inherit;
+}
+
+
 
 
