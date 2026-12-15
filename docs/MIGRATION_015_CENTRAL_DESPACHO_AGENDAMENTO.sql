@@ -33,6 +33,117 @@ ALTER TABLE public.corridas ADD COLUMN IF NOT EXISTS dispatch_status text DEFAUL
 ALTER TABLE public.corridas ADD COLUMN IF NOT EXISTS reassignment_reason text;
 ALTER TABLE public.corridas ADD COLUMN IF NOT EXISTS previous_driver_id uuid;
 
+-- Sincronização rides -> corridas atualizada para propagar agendamento e despacho
+CREATE OR REPLACE FUNCTION public.fn_sync_rides_to_corridas()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_corridas_status text;
+BEGIN
+  IF pg_trigger_depth() > 1 THEN
+    RETURN NEW;
+  END IF;
+
+  v_corridas_status := CASE NEW.status::text
+    WHEN 'SEARCHING' THEN 'PENDENTE'
+    WHEN 'ACCEPTED' THEN 'ACEITA'
+    WHEN 'ARRIVED' THEN 'CHEGOU'
+    WHEN 'IN_PROGRESS' THEN 'EM_ANDAMENTO'
+    WHEN 'COMPLETED' THEN 'FINALIZADA'
+    WHEN 'CANCELLED' THEN 'CANCELADA'
+    ELSE NEW.status::text
+  END;
+
+  PERFORM set_config('app.atomic_accept', 'true', true);
+
+  INSERT INTO public.corridas (
+    id,
+    motorista_id,
+    driver_id,
+    cliente_nome,
+    passenger_name,
+    status,
+    origem_endereco,
+    destino_endereco,
+    valor,
+    distancia_km,
+    cancel_reason,
+    motivo_cancelamento,
+    cancelled_by,
+    autor_cancelamento,
+    cancelled_at,
+    created_at,
+    updated_at,
+    scheduled_for,
+    dispatch_mode,
+    dispatch_status,
+    reassignment_reason,
+    previous_driver_id
+  ) VALUES (
+    NEW.id,
+    NEW.driver_id,
+    NEW.driver_id,
+    NEW.passenger_name,
+    NEW.passenger_name,
+    v_corridas_status,
+    NEW.pickup_address,
+    NEW.dropoff_address,
+    NEW.fare_amount,
+    NEW.distance_km,
+    NEW.cancel_reason,
+    NEW.motivo_cancelamento,
+    NEW.cancelled_by,
+    NEW.autor_cancelamento,
+    NEW.cancelled_at,
+    NEW.created_at,
+    NEW.updated_at,
+    NEW.scheduled_for,
+    NEW.dispatch_mode,
+    NEW.dispatch_status,
+    NEW.reassignment_reason,
+    NEW.previous_driver_id
+  )
+  ON CONFLICT (id) DO UPDATE SET
+    motorista_id = EXCLUDED.motorista_id,
+    driver_id = EXCLUDED.driver_id,
+    status = EXCLUDED.status,
+    cancel_reason = EXCLUDED.cancel_reason,
+    motivo_cancelamento = EXCLUDED.motivo_cancelamento,
+    cancelled_by = EXCLUDED.cancelled_by,
+    autor_cancelamento = EXCLUDED.autor_cancelamento,
+    cancelled_at = EXCLUDED.cancelled_at,
+    updated_at = EXCLUDED.updated_at,
+    scheduled_for = EXCLUDED.scheduled_for,
+    dispatch_mode = EXCLUDED.dispatch_mode,
+    dispatch_status = EXCLUDED.dispatch_status,
+    reassignment_reason = EXCLUDED.reassignment_reason,
+    previous_driver_id = EXCLUDED.previous_driver_id;
+
+  -- Liberação automática de work_status do motorista caso a corrida seja concluída ou cancelada
+  IF v_corridas_status IN ('FINALIZADA', 'CANCELADA') AND NEW.driver_id IS NOT NULL THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM public.rides
+      WHERE driver_id = NEW.driver_id AND id <> NEW.id AND status IN ('ACCEPTED', 'ARRIVED', 'IN_PROGRESS')
+    ) AND NOT EXISTS (
+      SELECT 1 FROM public.corridas
+      WHERE (motorista_id = NEW.driver_id OR driver_id = NEW.driver_id) AND id <> NEW.id AND status IN ('ACEITA', 'A_CAMINHO', 'CHEGOU', 'EM_ANDAMENTO', 'IN_PROGRESS')
+    ) THEN
+      UPDATE public.motoristas
+      SET work_status = 'ONLINE',
+          updated_at = now()
+      WHERE id = NEW.driver_id AND work_status = 'BUSY';
+    END IF;
+  END IF;
+
+  PERFORM set_config('app.atomic_accept', '', true);
+
+  RETURN NEW;
+END;
+$$;
+
 -- ------------------------------------------------------------------------------
 -- 3. COLUNAS DE GEOLOCALIZAÇÃO E STATUS OPERACIONAL EM public.motoristas
 -- Nota de DBA: last_location_at sem DEFAULT now() para não mascarar coordenadas antigas
@@ -111,6 +222,70 @@ CREATE TRIGGER trg_update_motoristas_location_timestamp
 BEFORE UPDATE ON public.motoristas
 FOR EACH ROW
 EXECUTE FUNCTION public.trg_motoristas_location_sync_and_timestamp();
+
+-- Atualização da proteção de campos sensíveis de motoristas para compatibilidade com agendamento
+-- Motoristas com agendamento futuro (sem sobreposição) NÃO são bloqueados de operar ONLINE
+CREATE OR REPLACE FUNCTION public.protect_motoristas_sensitive_fields()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+DECLARE
+  v_is_service_or_admin boolean;
+BEGIN
+  v_is_service_or_admin := (
+    COALESCE(current_setting('request.jwt.claim.role', true), '') = 'service_role'
+    OR public.is_admin()
+  );
+
+  IF v_is_service_or_admin THEN
+    RETURN NEW;
+  END IF;
+
+  IF auth.uid() IS NOT NULL THEN
+    IF NEW.status IS DISTINCT FROM OLD.status THEN
+      RAISE EXCEPTION 'Não é permitido alterar o status de aprovação de motorista.';
+    END IF;
+
+    IF NEW.vehicle_status IS DISTINCT FROM OLD.vehicle_status THEN
+      RAISE EXCEPTION 'Não é permitido alterar o status de aprovação veicular.';
+    END IF;
+
+    IF NEW.foto_status IS DISTINCT FROM OLD.foto_status THEN
+      RAISE EXCEPTION 'Não é permitido alterar o status da foto unilateralmente.';
+    END IF;
+
+    IF NEW.rating IS DISTINCT FROM OLD.rating OR NEW.total_rides IS DISTINCT FROM OLD.total_rides THEN
+      RAISE EXCEPTION 'Não é permitido alterar avaliações ou total de corridas.';
+    END IF;
+
+    IF NEW.recebe_voucher IS DISTINCT FROM OLD.recebe_voucher OR NEW.recebe_particular IS DISTINCT FROM OLD.recebe_particular THEN
+      RAISE EXCEPTION 'Não é permitido alterar modalidades de recebimento sem permissão administrativa.';
+    END IF;
+
+    -- Bloqueio estrito de contorno de BUSY: motorista não pode alterar work_status se tiver corridas ativas imediatas
+    IF NEW.work_status IS DISTINCT FROM 'BUSY' THEN
+      IF EXISTS (
+        SELECT 1 FROM public.rides
+        WHERE driver_id = NEW.id
+          AND status IN ('ACCEPTED', 'ARRIVED', 'IN_PROGRESS')
+          AND (scheduled_for IS NULL OR scheduled_for <= now() + interval '10 minutes')
+      ) OR EXISTS (
+        SELECT 1 FROM public.corridas
+        WHERE (motorista_id = NEW.id OR driver_id = NEW.id)
+          AND (
+            status IN ('A_CAMINHO', 'CHEGOU', 'EM_ANDAMENTO', 'IN_PROGRESS')
+            OR (status = 'ACEITA' AND (scheduled_for IS NULL OR scheduled_for <= now() + interval '10 minutes'))
+          )
+      ) THEN
+        RAISE EXCEPTION 'DRIVER_BUSY_LOCKED: Motorista possui corrida ativa e não pode alterar work_status para diferente de BUSY.';
+      END IF;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
 
 -- ------------------------------------------------------------------------------
 -- 4. RPC ATÔMICA: ATRIBUIÇÃO E DESPACHO ADMINISTRATIVO (admin_dispatch_ride_atomic)
@@ -1519,9 +1694,10 @@ END;
 $$;
 
 -- ------------------------------------------------------------------------------
--- 9. RPC OPERACIONAL: EXPIRAÇÃO AUTOMÁTICA DE ATRIBUIÇÕES PENDENTES
+-- 9.1 FUNÇÃO INTERNA OPERACIONAL: EXPIRAÇÃO DE ATRIBUIÇÕES PENDENTES
+-- (Privilégios mínimos, sem dependência de JWT, uso interno pelo agendador)
 -- ------------------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION public.admin_expire_pending_assignments(
+CREATE OR REPLACE FUNCTION public.internal_expire_pending_assignments(
   p_timeout_minutes int DEFAULT 15
 )
 RETURNS jsonb
@@ -1530,22 +1706,12 @@ SECURITY DEFINER
 SET search_path = public, auth, pg_temp
 AS $$
 DECLARE
-  v_is_admin boolean := false;
   v_expired_count int := 0;
   v_now timestamptz := now();
   v_threshold timestamptz := v_now - (p_timeout_minutes || ' minutes')::interval;
   v_expired_ids uuid[];
   v_released_driver_ids uuid[];
 BEGIN
-  v_is_admin := (
-    COALESCE(current_setting('request.jwt.claim.role', true), '') = 'service_role'
-    OR (public.is_admin() IS TRUE)
-  );
-
-  IF v_is_admin IS DISTINCT FROM TRUE THEN
-    RETURN jsonb_build_object('success', false, 'code', 'PERMISSION_DENIED', 'message', 'Apenas administradores podem executar limpeza de atribuições expiradas.');
-  END IF;
-
   PERFORM set_config('app.atomic_accept', 'true', true);
 
   -- 1. Captura prévia com lock pessimista dos IDs das corridas e dos motoristas ANTES do update
@@ -1602,12 +1768,64 @@ BEGIN
     END IF;
   END IF;
 
+  PERFORM set_config('app.atomic_accept', '', true);
+
   RETURN jsonb_build_object(
     'success', true,
     'expired_count', v_expired_count,
     'expired_ride_ids', v_expired_ids,
     'timeout_minutes', p_timeout_minutes
   );
+END;
+$$;
+
+-- ------------------------------------------------------------------------------
+-- 9.2 RPC PÚBLICA ADMINISTRATIVA: EXPIRAÇÃO DE ATRIBUIÇÕES PENDENTES
+-- (Requer perfil de administrador ou service_role via JWT)
+-- ------------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.admin_expire_pending_assignments(
+  p_timeout_minutes int DEFAULT 15
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth, pg_temp
+AS $$
+DECLARE
+  v_is_admin boolean := false;
+BEGIN
+  v_is_admin := (
+    COALESCE(current_setting('request.jwt.claim.role', true), '') = 'service_role'
+    OR (public.is_admin() IS TRUE)
+  );
+
+  IF v_is_admin IS DISTINCT FROM TRUE THEN
+    RETURN jsonb_build_object('success', false, 'code', 'PERMISSION_DENIED', 'message', 'Apenas administradores podem executar limpeza de atribuições expiradas.');
+  END IF;
+
+  RETURN public.internal_expire_pending_assignments(p_timeout_minutes);
+END;
+$$;
+
+-- ------------------------------------------------------------------------------
+-- 9.3 FUNÇÃO DE EXECUÇÃO AGENDADA VIA PG_CRON
+-- (Lança EXCEPTION se success=false gerando falha observável no cron)
+-- ------------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.cron_expire_pending_assignments(
+  p_timeout_minutes int DEFAULT 15
+)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth, pg_temp
+AS $$
+DECLARE
+  v_res jsonb;
+BEGIN
+  v_res := public.internal_expire_pending_assignments(p_timeout_minutes);
+  IF COALESCE((v_res->>'success')::boolean, false) IS NOT TRUE THEN
+    RAISE EXCEPTION 'CRON_EXPIRE_FAILED: %', COALESCE(v_res->>'message', v_res->>'code', 'Falha na rotina agendada de expiracao.');
+  END IF;
 END;
 $$;
 
@@ -1635,8 +1853,15 @@ GRANT EXECUTE ON FUNCTION public.accept_ride_atomic(uuid, uuid) TO authenticated
 REVOKE ALL ON FUNCTION public.admin_expire_pending_assignments(int) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.admin_expire_pending_assignments(int) TO authenticated, service_role;
 
+-- Restrição estrita de privilégios mínimos para as funções internas e agendadas
+REVOKE ALL ON FUNCTION public.internal_expire_pending_assignments(int) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.internal_expire_pending_assignments(int) TO postgres, service_role;
+
+REVOKE ALL ON FUNCTION public.cron_expire_pending_assignments(int) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.cron_expire_pending_assignments(int) TO postgres, service_role;
+
 -- ------------------------------------------------------------------------------
--- 11. AGENDAMENTO PERIÓDICO SEGURO E IDEMPOTENTE (Supabase Self-Hosted pg_cron)
+-- 11. AGENDAMENTO PERIÓDICO SEGURO E IDEMPOTENTE (pg_cron)
 -- ------------------------------------------------------------------------------
 DO $$
 DECLARE
@@ -1663,7 +1888,7 @@ BEGIN
       PERFORM cron.schedule(
         'cron_admin_expire_pending_assignments',
         '*/2 * * * *',
-        'SELECT public.admin_expire_pending_assignments(15);'
+        'SELECT public.cron_expire_pending_assignments(15);'
       );
       RAISE NOTICE 'Job cron_admin_expire_pending_assignments agendado com sucesso (*/2 * * * *).';
     EXCEPTION WHEN OTHERS THEN
