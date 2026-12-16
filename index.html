@@ -52,7 +52,7 @@
                         <a class="btn btn-primary" href="https://srlogistica-passageiro-main.vercel.app" target="_blank" rel="noopener noreferrer"><i class="fas fa-user"></i> App Passageiro</a>
                         <a class="btn btn-primary btn-hero-motorista" href="https://mobipro-360-mdrg.vercel.app" target="_blank" rel="noopener noreferrer"><i class="fas fa-car-side"></i> App Motorista</a>
                         <a class="btn btn-primary" style="background:#268269;" href="#cadastro-passageiro"><i class="fas fa-user-check"></i> Solicitar Cadastro</a>
-                        <a class="hero-text-link" href="https://wa.me/5592984162443" target="_blank" rel="noopener noreferrer">Falar no WhatsApp <i class="fab fa-whatsapp"></i></a>
+                        <a class="hero-text-link" href="https://wa.me/559284162443" target="_blank" rel="noopener noreferrer">Falar no WhatsApp <i class="fab fa-whatsapp"></i></a>
                     </div>
                 </div>
                 <div class="hero-foot"><span>SR LOGÍSTICA E TRANSPORTE LTDA</span><span class="route-line"><i></i><i></i><i></i></span><span>52.967.828/0001-17</span></div>
@@ -245,6 +245,14 @@
                         <form id="passenger-register-form">
                             <div class="form-grid">
                                 <div class="form-group full-width">
+                                    <label for="pass-modalidade">Modalidade de Cadastro *</label>
+                                    <select id="pass-modalidade" required>
+                                        <option value="PARTICULAR">Passageiro Particular (PIX Direto)</option>
+                                        <option value="EMPRESA">Colaborador / Empresa Conveniada (Voucher Corporativo)</option>
+                                    </select>
+                                </div>
+
+                                <div class="form-group full-width">
                                     <label for="pass-nome">Nome Completo *</label>
                                     <input type="text" id="pass-nome" required placeholder="Ex: Carlos Eduardo Silva">
                                 </div>
@@ -255,18 +263,23 @@
                                 </div>
 
                                 <div class="form-group">
-                                    <label for="pass-cpf">CPF (Opcional)</label>
-                                    <input type="text" id="pass-cpf" placeholder="000.000.000-00">
+                                    <label for="pass-cpf">CPF *</label>
+                                    <input type="text" id="pass-cpf" required placeholder="000.000.000-00" maxlength="14">
                                 </div>
 
-                                <div class="form-group full-width">
-                                    <label for="pass-email">E-mail *</label>
+                                <div class="form-group">
+                                    <label for="pass-email">E-mail de Acesso *</label>
                                     <input type="email" id="pass-email" required placeholder="seu.email@empresa.com.br ou pessoal">
                                 </div>
 
                                 <div class="form-group">
-                                    <label for="pass-empresa">Empresa / Convênio *</label>
-                                    <input type="text" id="pass-empresa" required placeholder="Ex: Moto Honda, Samsung, Particular">
+                                    <label for="pass-password">Senha de Acesso ao App * <small style="font-weight:500;color:var(--muted);">(mín. 6 caracteres)</small></label>
+                                    <input type="password" id="pass-password" required minlength="6" placeholder="Crie sua senha">
+                                </div>
+
+                                <div class="form-group">
+                                    <label for="pass-empresa">Empresa / Convênio <span id="pass-empresa-req">(Opcional para Particular)</span></label>
+                                    <input type="text" id="pass-empresa" placeholder="Ex: Moto Honda, Samsung ou Particular">
                                 </div>
 
                                 <div class="form-group">
@@ -290,7 +303,7 @@
 
         <section id="novidades" class="section updates-section"><div class="container"><div class="section-heading compact reveal"><div><span class="eyebrow">Mural da operação</span><h2>Novidades e avisos.</h2></div><p>Informações recentes para acompanhar a nossa operação.</p></div><div id="posts-feed" class="posts-grid"><p class="loading-text">Carregando atualizações...</p></div></div></section>
 
-        <section id="contato" class="contact-section"><div class="container contact-grid"><div class="contact-copy reveal"><span class="eyebrow light">Vamos conversar</span><h2>Uma rota melhor começa com uma boa conversa.</h2><p>Conte o que sua operação precisa. A nossa equipe retorna para entender o cenário e desenhar o próximo passo.</p><a class="btn btn-primary" href="https://wa.me/5592984162443" target="_blank" rel="noopener noreferrer"><i class="fab fa-whatsapp"></i> Falar pelo WhatsApp</a></div><div class="contact-details reveal"><div class="detail-row"><i class="fas fa-phone"></i><div><span>Telefone / WhatsApp</span><a href="tel:+5592984162443">(92) 98416-2443</a></div></div><div class="detail-row"><i class="fas fa-user-tie"></i><div><span>Contato</span><a href="https://wa.me/5592984162443" target="_blank" rel="noopener noreferrer">Silvio Ramos · (92) 98416-2443</a></div></div><div class="detail-row"><i class="fas fa-envelope"></i><div><span>E-mail</span><a href="mailto:srlogistica21@gmail.com">srlogistica21@gmail.com</a></div></div><div class="detail-row"><i class="fas fa-location-dot"></i><div><span>Onde estamos</span><p>Rua Rio Capauati, 24<br>São José Operário · Manaus/AM</p></div></div></div></div></section>
+        <section id="contato" class="contact-section"><div class="container contact-grid"><div class="contact-copy reveal"><span class="eyebrow light">Vamos conversar</span><h2>Uma rota melhor começa com uma boa conversa.</h2><p>Conte o que sua operação precisa. A nossa equipe retorna para entender o cenário e desenhar o próximo passo.</p><a class="btn btn-primary" href="https://wa.me/559284162443" target="_blank" rel="noopener noreferrer"><i class="fab fa-whatsapp"></i> Falar pelo WhatsApp</a></div><div class="contact-details reveal"><div class="detail-row"><i class="fas fa-phone"></i><div><span>Suporte 1 / Central</span><a href="https://wa.me/559284162443" target="_blank" rel="noopener noreferrer">+55 (92) 8416-2443</a></div></div><div class="detail-row"><i class="fas fa-bug"></i><div><span>Suporte 2 / Relatar Erro</span><a href="https://wa.me/559284923316" target="_blank" rel="noopener noreferrer">+55 (92) 8492-3316</a></div></div><div class="detail-row"><i class="fas fa-envelope"></i><div><span>E-mail</span><a href="mailto:srlogistica21@gmail.com">srlogistica21@gmail.com</a></div></div><div class="detail-row"><i class="fas fa-location-dot"></i><div><span>Onde estamos</span><p>Rua Rio Capauati, 24<br>São José Operário · Manaus/AM</p></div></div></div></div></section>
     </main>
     <footer>
         <div class="container footer-inner">
@@ -306,7 +319,7 @@
         </div>
     </footer>
 
-    <div id="promo-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-content"><button id="close-modal" class="close-modal" aria-label="Fechar aviso"><i class="fas fa-xmark"></i></button><span id="modal-badge" class="post-badge">AVISO</span><img id="modal-image" src="" alt="" class="hidden"><h2 id="modal-title">Atualização</h2><p id="modal-text"></p><a class="btn btn-primary" href="https://wa.me/5592984162443" target="_blank" rel="noopener noreferrer"><i class="fab fa-whatsapp"></i> Falar com a equipe</a></div></div>
+    <div id="promo-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-content"><button id="close-modal" class="close-modal" aria-label="Fechar aviso"><i class="fas fa-xmark"></i></button><span id="modal-badge" class="post-badge">AVISO</span><img id="modal-image" src="" alt="" class="hidden"><h2 id="modal-title">Atualização</h2><p id="modal-text"></p><a class="btn btn-primary" href="https://wa.me/559284162443" target="_blank" rel="noopener noreferrer"><i class="fab fa-whatsapp"></i> Falar com a equipe</a></div></div>
 
     <!-- Modal Guia de Instalação PWA -->
     <div id="pwa-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pwa-modal-title">
@@ -356,7 +369,7 @@
             </div>
         </div>
     </div>
-    <a class="whatsapp-float" href="https://wa.me/5592984162443" target="_blank" rel="noopener noreferrer" aria-label="Falar conosco no WhatsApp"><i class="fab fa-whatsapp"></i></a>
+    <a class="whatsapp-float" href="https://wa.me/559284162443" target="_blank" rel="noopener noreferrer" aria-label="Falar conosco no WhatsApp"><i class="fab fa-whatsapp"></i></a>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="supabase-config.js"></script>
     <script src="script.js"></script>

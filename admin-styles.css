@@ -439,6 +439,107 @@ textarea { min-height: 125px; resize: vertical; }
     font-family: inherit;
 }
 
+/* ==========================================================================
+   Módulo RBAC de Administradores (Migration 016)
+   ========================================================================== */
+.admin-role-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border-radius: 20px;
+    font-family: 'DM Mono', monospace;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 4px 10px;
+    white-space: nowrap;
+}
+.admin-role-badge.master {
+    background: var(--amber-soft);
+    color: #92400e;
+    border: 1px solid #f5d083;
+}
+.admin-role-badge.operational {
+    background: #eff6ff;
+    color: #1d4ed8;
+    border: 1px solid #bfdbfe;
+}
+.admin-role-badge.driver-admin {
+    background: var(--green-soft);
+    color: var(--green);
+    border: 1px solid #a7dfce;
+}
+.admin-role-badge.inactive {
+    background: var(--red-soft);
+    color: var(--red);
+    border: 1px solid #f5b9b4;
+}
+
+.admin-role-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    background: var(--white);
+    border: 1px solid var(--line);
+    border-left: 4px solid var(--green);
+    border-radius: var(--radius);
+    padding: 16px 20px;
+    margin-bottom: 18px;
+}
+.admin-role-banner.warning {
+    border-left-color: var(--amber);
+    background: #fffdf6;
+}
+
+.admin-search-row {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-wrap: wrap;
+}
+.admin-search-row input {
+    flex: 1;
+    min-width: 220px;
+}
+
+.admin-candidate-list {
+    display: grid;
+    gap: 10px;
+    margin-top: 14px;
+}
+.admin-candidate-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 12px 14px;
+    background: var(--paper);
+}
+.admin-candidate-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.btn-mini {
+    min-height: 32px;
+    padding: 0 12px;
+    font-size: 11px;
+    width: auto;
+}
+.btn-danger-soft {
+    background: var(--red-soft);
+    border: 1px solid #f5b9b4;
+    color: var(--red);
+}
+.btn-danger-soft:hover {
+    background: #fad7d3;
+}
+
+
 
 
 

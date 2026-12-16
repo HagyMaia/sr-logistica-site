@@ -43,6 +43,38 @@ let passengerCompanyFilter = "";
 let passengerBaseSearchQuery = "";
 let alterationSearchQuery = "";
 let alterationUserTypeFilter = "all";
+let currentAdminRole = "none";
+let currentAdminUserId = null;
+let adminUsersList = [];
+let adminAuditLogsList = [];
+let adminCandidatesList = [];
+let pendingAdminAction = null;
+
+function isMigration016Enabled() {
+  return (
+    typeof window !== "undefined" &&
+    Boolean(window.SR_CONFIG && window.SR_CONFIG.FEATURES && window.SR_CONFIG.FEATURES.MIGRATION_016_ENABLED === true)
+  );
+}
+
+function buildSafeWhatsAppUrlAdmin(phone, message) {
+  if (typeof window !== "undefined" && window.SR_CONFIG && typeof window.SR_CONFIG.buildSafeWhatsAppUrl === "function") {
+    return window.SR_CONFIG.buildSafeWhatsAppUrl(phone, message);
+  }
+  if (!phone) return null;
+  let digits = String(phone).replace(/\D/g, "");
+  if (digits.length === 12 || digits.length === 13) {
+    if (!digits.startsWith("55")) return null;
+    digits = digits.slice(2);
+  }
+  if (digits.length !== 10 && digits.length !== 11) return null;
+  if (/^(\d)\1+$/.test(digits)) return null;
+  const ddd = Number(digits.slice(0, 2));
+  if (Number.isNaN(ddd) || ddd < 11 || ddd > 99) return null;
+  if (digits.length === 11 && digits[2] !== "9" && digits[2] !== "8") return null;
+  const base = "https://wa.me/55" + digits;
+  return message ? base + "?text=" + encodeURIComponent(message) : base;
+}
 
 let motoristasCache = [];
 let passageirosCache = [];
@@ -113,8 +145,33 @@ function setupRealtimeSubscriptions() {
           loadDispatchRides();
           loadCorridas();
         }
-      )
-      .subscribe();
+      );
+
+    if (isMigration016Enabled()) {
+      supabaseClient
+        .channel("admin-realtime-mig016")
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "admin_users" },
+          () => {
+            if (currentView === "admins") {
+              loadAdminsModule();
+            }
+          }
+        )
+        .on(
+          "postgres_changes",
+          { event: "INSERT", schema: "public", table: "admin_audit_logs" },
+          () => {
+            if (currentView === "admins") {
+              loadAdminAuditLogsList();
+            }
+          }
+        )
+        .subscribe();
+    }
+
+    supabaseClient.channel("admin-realtime-sync").subscribe();
   } catch (err) {
     console.warn("Aviso ao inicializar Realtime sync:", err);
   }
@@ -124,6 +181,7 @@ function setupRealtimeSubscriptions() {
 function initAdmin() {
   setupNavigation();
   setupDispatchModule();
+  setupAdminsModule();
   setupPasswordToggles();
   setupLoginForm();
   setupForgotPasswordModal();
@@ -409,34 +467,58 @@ function setupPhotoModal() {
 // --- AUTENTICAÇÃO E CONTROLE DE ACESSO ---
 let isResetPasswordMode = false;
 
-// Validação de privilégios de administrador via RPC do banco de dados (public.is_admin)
+// Validação soberana de privilégios administrativos no PostgreSQL (get_my_admin_role / is_admin)
 async function checkUserIsAdmin(user) {
+  currentAdminRole = "none";
+  currentAdminUserId = user?.id || null;
   if (!user || !user.id || !supabaseClient) return false;
   try {
-    // 1. Fonte soberana de autorização administrativa: RPC public.is_admin() no PostgreSQL
+    if (isMigration016Enabled()) {
+      // 1. RPC soberana da Migration 016: retorna 'admin_master' | 'admin_operacional' | 'none'
+      const { data: rpcRole, error: roleError } = await supabaseClient.rpc("get_my_admin_role");
+      if (!roleError) {
+        if (rpcRole === "admin_master" || rpcRole === "admin_operacional") {
+          currentAdminRole = rpcRole;
+          return true;
+        }
+        // Revogação efetiva: quando Migration 016 responde 'none', não há fallback legado
+        currentAdminRole = "none";
+        return false;
+      }
+
+      const errMsg = String(roleError.message || "").toLowerCase();
+      const isMissingRpc =
+        roleError.code === "42883" ||
+        roleError.code === "PGRST202" ||
+        errMsg.includes("does not exist") ||
+        errMsg.includes("could not find the function");
+
+      if (!isMissingRpc) {
+        console.warn("[Admin Auth] RPC get_my_admin_role retornou erro:", roleError.message);
+        return false;
+      }
+    }
+
+    // 2. Banco na Migration 014/015: RPC public.is_admin() + profiles/app_metadata (sem user_metadata)
     const { data: isRpcAdmin, error: rpcError } = await supabaseClient.rpc("is_admin");
-    if (!rpcError && typeof isRpcAdmin === "boolean") {
-      return isRpcAdmin;
+    if (!rpcError && isRpcAdmin === true) {
+      currentAdminRole = "legacy_admin";
+      return true;
     }
 
-    if (rpcError) {
-      console.warn("[Admin Auth] Consulta à RPC is_admin retornou erro:", rpcError.message);
-    }
-
-    // 2. Fallback de contingência seguro no banco: tabela profiles (role = admin ou master)
-    // Regra estrita: NUNCA conceder privilégio exclusivamente por e-mail ou user_metadata.role
     const { data: profData, error: profError } = await supabaseClient
       .from("profiles")
       .select("role")
       .eq("id", user.id)
       .maybeSingle();
 
-    if (!profError && profData && (profData.role === "admin" || profData.role === "master")) {
+    if (!profError && profData && (profData.role === "admin" || profData.role === "master" || profData.role === "admin_master" || profData.role === "admin_operacional")) {
+      currentAdminRole = profData.role === "admin_operacional" ? "admin_operacional" : "legacy_admin";
       return true;
     }
 
-    // 3. Verificação em app_metadata.role (atribuído exclusivamente pelo servidor / backend)
     if (user.app_metadata && (user.app_metadata.role === "admin" || user.app_metadata.claims_admin === true)) {
+      currentAdminRole = "legacy_admin";
       return true;
     }
 
@@ -549,6 +631,25 @@ function updateAdminUserUI(user) {
     const emailPrefix = (user.email || "SR").split("@")[0];
     avatarElem.textContent = emailPrefix.slice(0, 2).toUpperCase();
     avatarElem.title = user.email || "Administrador";
+  }
+  const badgeElem = document.getElementById("admin-role-badge");
+  if (badgeElem) {
+    if (!isMigration016Enabled() && currentAdminRole === "legacy_admin") {
+      badgeElem.className = "admin-role-badge operational";
+      badgeElem.innerHTML = '<i class="fas fa-shield-halved"></i> Admin';
+    } else if (currentAdminRole === "admin_master") {
+      badgeElem.className = "admin-role-badge master";
+      badgeElem.innerHTML = '<i class="fas fa-crown"></i> Admin Master';
+    } else if (currentAdminRole === "admin_operacional") {
+      badgeElem.className = "admin-role-badge operational";
+      badgeElem.innerHTML = '<i class="fas fa-user-gear"></i> Admin Operacional';
+    } else if (currentAdminRole === "legacy_admin") {
+      badgeElem.className = "admin-role-badge operational";
+      badgeElem.innerHTML = '<i class="fas fa-shield-halved"></i> Admin (Mig 015)';
+    } else {
+      badgeElem.className = "admin-role-badge inactive";
+      badgeElem.textContent = "Sem Acesso";
+    }
   }
 }
 
@@ -1134,6 +1235,9 @@ function setupNavigation() {
 }
 
 function switchView(viewId) {
+  if (viewId === "admins" && !isMigration016Enabled()) {
+    viewId = "overview";
+  }
   currentView = viewId;
   document
     .querySelectorAll(".view")
@@ -1163,6 +1267,7 @@ function switchView(viewId) {
       reports: "Relatórios de Corridas & Faturamento",
       dispatch: "Central de Despacho & Agendamento Operacional",
       posts: "Comunicados",
+      admins: "Administradores & Controle RBAC",
       security: "Segurança",
     };
     titleElem.textContent = titles[viewId] || "Painel Admin";
@@ -1174,6 +1279,10 @@ function switchView(viewId) {
     loadCorridasReports();
   } else if (viewId === "companies") {
     loadEmpresas();
+  } else if (viewId === "admins") {
+    if (isMigration016Enabled()) {
+      loadAdminsModule();
+    }
   } else if (viewId === "dispatch") {
     loadDispatchRides();
     setTimeout(() => {
@@ -1193,7 +1302,7 @@ function switchView(viewId) {
 
 // --- CARREGAMENTO CENTRAL ---
 async function loadAllData() {
-  await Promise.all([
+  const tasks = [
     loadMotoristas(),
     loadPassageiros(),
     loadSolicitacoes(),
@@ -1201,7 +1310,11 @@ async function loadAllData() {
     loadPosts(),
     loadCorridasReports(),
     loadDispatchRides(),
-  ]);
+  ];
+  if (isMigration016Enabled()) {
+    tasks.push(loadAdminsModule());
+  }
+  await Promise.all(tasks);
 }
 
 // --- PASSAGEIROS: CARREGAMENTO & CACHE UNIFICADO ---
@@ -1353,7 +1466,7 @@ function getInitialDriversMock() {
       nome_social: "Silvio Ramos",
       nome_completo: "Silvio Ramos Martins",
       cpf: "123.456.789-00",
-      telefone: "(92) 98416-2443",
+      telefone: "(92) 8416-2443",
       email: "srlogistica21@gmail.com",
       categoria_tipo: "particular",
       categoria: "Particular",
@@ -2958,8 +3071,7 @@ function renderPassengerApprovals() {
         }).format(new Date(p.created_at))
       : "—";
 
-    const cleanPhone = (p.telefone || "").replace(/\D/g, "");
-    const waLink = cleanPhone ? `https://wa.me/55${cleanPhone}` : null;
+    const waLink = buildSafeWhatsAppUrlAdmin(p.telefone);
 
     html += `
       <tr style="border-bottom:1px solid var(--line); font-size:13px;">
@@ -3067,8 +3179,7 @@ function renderPassengersBase() {
 
   let html = "";
   ativos.forEach((p) => {
-    const cleanPhone = (p.telefone || "").replace(/\D/g, "");
-    const waLink = cleanPhone ? `https://wa.me/55${cleanPhone}` : null;
+    const waLink = buildSafeWhatsAppUrlAdmin(p.telefone);
     const photoStatus = p.foto_status || "Aprovada";
 
     html += `
@@ -4961,8 +5072,8 @@ function openRideDetailsModal(rideId) {
   const mapsPickupUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(ride.pickup_address)}`;
   const mapsDropoffUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(ride.dropoff_address)}`;
 
-  const cleanPhone = (ride.passenger_phone || "").replace(/\D/g, "");
-  const cleanDriverPhone = (ride.driver_phone || "").replace(/\D/g, "");
+  const waPassUrl = buildSafeWhatsAppUrlAdmin(ride.passenger_phone);
+  const waDriverUrl = buildSafeWhatsAppUrlAdmin(ride.driver_phone);
 
   bodyElem.innerHTML = `
     <!-- Card Passageiro & Empresa -->
@@ -4985,14 +5096,14 @@ function openRideDetailsModal(rideId) {
             <strong style="font-size:12px; color:#0f172a;">${escapeHtml(ride.passenger_sector)}</strong>
           </div>
         ` : ""}
-        ${ride.passenger_phone ? `
+        ${waPassUrl ? `
           <div>
             <div style="font-size:11px; color:#64748b;">Contato / WhatsApp:</div>
-            <a href="https://wa.me/55${cleanPhone}" target="_blank" style="font-size:12px; font-weight:bold; color:var(--green); text-decoration:none;">
+            <a href="${waPassUrl}" target="_blank" rel="noopener noreferrer" style="font-size:12px; font-weight:bold; color:var(--green); text-decoration:none;">
               <i class="fab fa-whatsapp"></i> ${escapeHtml(ride.passenger_phone)}
             </a>
           </div>
-        ` : ""}
+        ` : (ride.passenger_phone ? `<div><div style="font-size:11px; color:#64748b;">Contato (incompleto):</div><span style="font-size:12px; color:#64748b;">${escapeHtml(ride.passenger_phone)}</span></div>` : "")}
       </div>
     </div>
 
@@ -5010,14 +5121,14 @@ function openRideDetailsModal(rideId) {
           <div style="font-size:11px; color:#64748b;">Veículo & Placa:</div>
           <strong style="font-size:12px; color:#0f172a;">${escapeHtml(ride.driver_vehicle)}</strong>
         </div>
-        ${ride.driver_phone ? `
+        ${waDriverUrl ? `
           <div>
             <div style="font-size:11px; color:#64748b;">WhatsApp Motorista:</div>
-            <a href="https://wa.me/55${cleanDriverPhone}" target="_blank" style="font-size:12px; font-weight:bold; color:var(--green); text-decoration:none;">
+            <a href="${waDriverUrl}" target="_blank" rel="noopener noreferrer" style="font-size:12px; font-weight:bold; color:var(--green); text-decoration:none;">
               <i class="fab fa-whatsapp"></i> ${escapeHtml(ride.driver_phone)}
             </a>
           </div>
-        ` : ""}
+        ` : (ride.driver_phone ? `<div><div style="font-size:11px; color:#64748b;">Contato (incompleto):</div><span style="font-size:12px; color:#64748b;">${escapeHtml(ride.driver_phone)}</span></div>` : "")}
       </div>
     </div>
 
@@ -6849,6 +6960,503 @@ async function submitNewDispatchRide() {
       submitBtn.disabled = false;
       submitBtn.innerHTML = '<i class="fas fa-paper-plane"></i> Criar e Despachar Corrida';
     }
+  }
+}
+
+// ============================================================================
+// MÓDULO DE ADMINISTRADORES RBAC (Migration 016)
+// ============================================================================
+function setupAdminsModule() {
+  if (!isMigration016Enabled()) {
+    const navLink = document.querySelector('.side-link[data-view="admins"]');
+    const viewEl = document.getElementById("view-admins");
+    const modalEl = document.getElementById("admin-role-modal");
+    if (navLink) navLink.classList.add("hidden");
+    if (viewEl) viewEl.classList.add("hidden");
+    if (modalEl) modalEl.classList.add("hidden");
+    return;
+  }
+
+  const btnRefresh = document.getElementById("btn-refresh-admins");
+  if (btnRefresh) {
+    btnRefresh.addEventListener("click", () => loadAdminsModule());
+  }
+
+  const searchForm = document.getElementById("admin-candidate-search-form");
+  if (searchForm) {
+    searchForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      searchAdminCandidates();
+    });
+  }
+
+  const btnCloseModal = document.getElementById("close-admin-role-modal");
+  const btnCancelModal = document.getElementById("btn-cancel-admin-role");
+  const btnConfirmModal = document.getElementById("btn-confirm-admin-role");
+
+  if (btnCloseModal) btnCloseModal.addEventListener("click", closeAdminRoleModal);
+  if (btnCancelModal) btnCancelModal.addEventListener("click", closeAdminRoleModal);
+  if (btnConfirmModal) btnConfirmModal.addEventListener("click", executeAdminRoleAction);
+}
+
+function updateAdminRoleBanner() {
+  const banner = document.getElementById("admin-role-banner");
+  const titleEl = document.getElementById("admin-banner-title");
+  const descEl = document.getElementById("admin-banner-desc");
+  const pillEl = document.getElementById("admin-banner-pill");
+  const grantPanel = document.getElementById("admin-grant-panel");
+  const searchInput = document.getElementById("admin-candidate-search");
+  const searchBtn = document.getElementById("btn-search-admin-candidates");
+
+  if (!banner || !titleEl || !descEl || !pillEl) return;
+
+  if (currentAdminRole === "admin_master") {
+    banner.className = "admin-role-banner";
+    titleEl.textContent = "Acesso Administrador Master Ativo";
+    descEl.textContent =
+      "Você tem permissão soberana para conceder ou revogar níveis Master/Operacional. O último Admin Master é protegido pelo banco.";
+    pillEl.className = "admin-role-badge master";
+    pillEl.innerHTML = '<i class="fas fa-crown"></i> ADMIN MASTER';
+    if (grantPanel) grantPanel.style.opacity = "1";
+    if (searchInput) searchInput.disabled = false;
+    if (searchBtn) searchBtn.disabled = false;
+  } else if (currentAdminRole === "admin_operacional") {
+    banner.className = "admin-role-banner warning";
+    titleEl.textContent = "Acesso Administrador Operacional (Somente Leitura RBAC)";
+    descEl.textContent =
+      "Você pode gerenciar corridas, aprovações e despacho, bem como consultar a lista de administradores e auditoria. Concessão e revogação são restritas ao Admin Master.";
+    pillEl.className = "admin-role-badge operational";
+    pillEl.innerHTML = '<i class="fas fa-user-gear"></i> ADMIN OPERACIONAL';
+    if (grantPanel) grantPanel.style.opacity = "0.72";
+    if (searchInput) searchInput.disabled = true;
+    if (searchBtn) searchBtn.disabled = true;
+  } else {
+    banner.className = "admin-role-banner warning";
+    titleEl.textContent = "Banco ainda na Migration 015 (Compatibilidade Transitória)";
+    descEl.textContent =
+      "As RPCs RBAC da Migration 016 ainda não foram aplicadas no servidor remoto. Aplique a Migration 016 no banco para habilitar gestão granular de Administradores.";
+    pillEl.className = "admin-role-badge operational";
+    pillEl.innerHTML = '<i class="fas fa-database"></i> MODO LEGADO 015';
+    if (searchInput) searchInput.disabled = true;
+    if (searchBtn) searchBtn.disabled = true;
+  }
+}
+
+async function loadAdminsModule() {
+  updateAdminRoleBanner();
+  if (!supabaseClient) return;
+  await Promise.all([loadAdminUsersList(), loadAdminAuditLogsList()]);
+}
+
+async function loadAdminUsersList() {
+  const tbody = document.getElementById("admin-users-tbody");
+  if (!supabaseClient || !tbody) return;
+
+  try {
+    const { data, error } = await supabaseClient.rpc("list_admin_users");
+    if (error) {
+      const msg = String(error.message || "").toLowerCase();
+      if (error.code === "42883" || error.code === "PGRST202" || msg.includes("does not exist")) {
+        tbody.innerHTML =
+          '<tr><td colspan="6" class="empty-state">RPC <code>list_admin_users</code> indisponível neste banco (Migration 016 pendente).</td></tr>';
+        return;
+      }
+      throw error;
+    }
+
+    adminUsersList = Array.isArray(data) ? data : [];
+    renderAdminUsers();
+  } catch (err) {
+    console.error("[Admin RBAC] Erro ao listar administradores:", err);
+    tbody.innerHTML = `<tr><td colspan="6" class="empty-state">Erro ao carregar administradores: ${escapeHtml(err.message || "Falha de consulta")}</td></tr>`;
+  }
+}
+
+function renderAdminUsers() {
+  const tbody = document.getElementById("admin-users-tbody");
+  if (!tbody) return;
+
+  const activeList = adminUsersList.filter((a) => a.status === "Ativo");
+  const activeMasters = activeList.filter((a) => a.role === "admin_master");
+  const activeOps = activeList.filter((a) => a.role === "admin_operacional");
+  const driverAdmins = activeList.filter((a) => a.is_driver === true);
+
+  const setTxt = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = String(val);
+  };
+  setTxt("admin-kpi-total", activeList.length);
+  setTxt("admin-kpi-masters", activeMasters.length);
+  setTxt("admin-kpi-ops", activeOps.length);
+  setTxt("admin-kpi-driver-admins", driverAdmins.length);
+
+  if (adminUsersList.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="6" class="empty-state">Nenhum registro administrativo encontrado.</td></tr>';
+    return;
+  }
+
+  const isCallerMaster = currentAdminRole === "admin_master";
+
+  tbody.innerHTML = adminUsersList
+    .map((a) => {
+      const isMaster = a.role === "admin_master";
+      const isActive = a.status === "Ativo";
+      const isLastMaster = isMaster && isActive && activeMasters.length <= 1;
+      const roleLabel = isMaster ? "Admin Master" : "Admin Operacional";
+      const roleClass = isMaster ? "master" : "operational";
+      const roleIcon = isMaster ? "fa-crown" : "fa-user-gear";
+      const grantedAt = a.created_at ? new Date(a.created_at).toLocaleString("pt-BR") : "—";
+
+      const driverBadge = a.is_driver
+        ? `<span class="admin-role-badge driver-admin"><i class="fas fa-car"></i> Motorista + Admin (${escapeHtml(a.driver_status || "Ativo")})</span>`
+        : `<span style="font-size:11px; color:var(--ink-soft);">Administrador Dedicado</span>`;
+
+      const statusBadge = isActive
+        ? '<span class="status-badge approved">Ativo</span>'
+        : '<span class="status-badge rejected">Inativo</span>';
+
+      let actionsHtml = '<span style="font-size:11px; color:var(--ink-soft);">Somente Master</span>';
+      if (isCallerMaster) {
+        if (!isActive) {
+          actionsHtml = `
+            <div class="table-actions">
+              <button type="button" class="btn btn-secondary btn-mini" data-admin-action="grant" data-user-id="${escapeHtml(a.id)}">
+                <i class="fas fa-rotate-right"></i> Reativar
+              </button>
+            </div>
+          `;
+        } else {
+          actionsHtml = `
+            <div class="table-actions">
+              <button type="button" class="btn btn-secondary btn-mini" data-admin-action="grant" data-user-id="${escapeHtml(a.id)}" ${isLastMaster ? 'title="Último Admin Master protegido"' : ""}>
+                <i class="fas fa-sliders"></i> Nível
+              </button>
+              <button type="button" class="btn btn-danger-soft btn-mini" data-admin-action="revoke" data-user-id="${escapeHtml(a.id)}" ${isLastMaster ? "disabled title='Não é permitido revogar o último Admin Master'" : ""}>
+                <i class="fas fa-ban"></i> Revogar
+              </button>
+            </div>
+          `;
+        }
+      }
+
+      return `
+        <tr>
+          <td>
+            <div class="driver-name">
+              <div>
+                <strong>${escapeHtml(a.nome || a.email || "Administrador")}</strong>
+                <small>${escapeHtml(a.email || a.id)}</small>
+              </div>
+            </div>
+          </td>
+          <td>
+            <span class="admin-role-badge ${roleClass}">
+              <i class="fas ${roleIcon}"></i> ${roleLabel}
+            </span>
+          </td>
+          <td>${driverBadge}</td>
+          <td>${statusBadge}</td>
+          <td>
+            <div style="font-size:11.5px;">${escapeHtml(a.granted_by_email || "Bootstrap / Sistema")}</div>
+            <small style="color:var(--ink-soft); font-size:10px;">${grantedAt}</small>
+          </td>
+          <td>${actionsHtml}</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  tbody.querySelectorAll("button[data-admin-action]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const action = btn.getAttribute("data-admin-action");
+      const userId = btn.getAttribute("data-user-id");
+      const target = adminUsersList.find((item) => item.id === userId);
+      if (target) {
+        openAdminRoleModal(action, target);
+      }
+    });
+  });
+}
+
+async function searchAdminCandidates() {
+  const input = document.getElementById("admin-candidate-search");
+  const container = document.getElementById("admin-candidate-results");
+  if (!input || !container || !supabaseClient) return;
+
+  if (currentAdminRole !== "admin_master") {
+    container.innerHTML =
+      '<p class="empty-state" style="padding:12px 0; color:var(--red);">Somente o Administrador Master pode buscar usuários e conceder acessos administrativos.</p>';
+    return;
+  }
+
+  const term = input.value.trim();
+  if (term.length < 2) {
+    container.innerHTML =
+      '<p class="empty-state" style="padding:12px 0;">Digite pelo menos 2 caracteres (nome ou e-mail).</p>';
+    return;
+  }
+
+  container.innerHTML = '<p class="loading-state" style="padding:12px 0;">Buscando no banco...</p>';
+
+  try {
+    const { data, error } = await supabaseClient.rpc("search_admin_candidates", { p_search: term });
+    if (error) throw error;
+    adminCandidatesList = Array.isArray(data) ? data : [];
+    renderAdminCandidates();
+  } catch (err) {
+    console.error("[Admin RBAC] Erro ao buscar candidatos:", err);
+    container.innerHTML = `<p class="empty-state" style="padding:12px 0; color:var(--red);">Erro na busca: ${escapeHtml(err.message || "Falha")}</p>`;
+  }
+}
+
+function renderAdminCandidates() {
+  const container = document.getElementById("admin-candidate-results");
+  if (!container) return;
+
+  if (adminCandidatesList.length === 0) {
+    container.innerHTML =
+      '<p class="empty-state" style="padding:12px 0;">Nenhum motorista ou usuário encontrado com esse termo.</p>';
+    return;
+  }
+
+  container.innerHTML = adminCandidatesList
+    .map((c) => {
+      const isDriver = c.is_driver === true;
+      const isAlreadyActiveAdmin = c.current_admin_status === "Ativo";
+      const badgeText = isAlreadyActiveAdmin
+        ? (c.current_admin_role === "admin_master" ? "Já é Admin Master" : "Já é Admin Operacional")
+        : c.tipo_usuario || "Usuário";
+
+      return `
+        <div class="admin-candidate-card">
+          <div>
+            <strong>${escapeHtml(c.nome || c.email)}</strong>
+            <div style="font-size:11.5px; color:var(--ink-soft);">${escapeHtml(c.email)}</div>
+            <div style="margin-top:4px; display:flex; gap:6px; flex-wrap:wrap;">
+              <span class="tag-dept">${escapeHtml(badgeText)}</span>
+              ${isDriver ? `<span class="admin-role-badge driver-admin"><i class="fas fa-car"></i> Motorista (${escapeHtml(c.driver_status || "Ativo")})</span>` : ""}
+            </div>
+          </div>
+          <div class="admin-candidate-actions">
+            <button type="button" class="btn btn-primary btn-mini" data-candidate-grant="admin_operacional" data-candidate-id="${escapeHtml(c.id)}">
+              <i class="fas fa-user-plus"></i> Conceder Operacional
+            </button>
+            <button type="button" class="btn btn-secondary btn-mini" data-candidate-grant="admin_master" data-candidate-id="${escapeHtml(c.id)}">
+              <i class="fas fa-crown"></i> Conceder Master
+            </button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  container.querySelectorAll("button[data-candidate-grant]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const role = btn.getAttribute("data-candidate-grant");
+      const userId = btn.getAttribute("data-candidate-id");
+      const candidate = adminCandidatesList.find((item) => item.id === userId);
+      if (candidate) {
+        openAdminRoleModal("grant", {
+          id: candidate.id,
+          nome: candidate.nome,
+          email: candidate.email,
+          role: role,
+          current_admin_role: candidate.current_admin_role,
+          is_driver: candidate.is_driver,
+          driver_status: candidate.driver_status,
+        });
+      }
+    });
+  });
+}
+
+async function loadAdminAuditLogsList() {
+  const tbody = document.getElementById("admin-audit-tbody");
+  if (!supabaseClient || !tbody) return;
+
+  try {
+    const { data, error } = await supabaseClient.rpc("list_admin_audit_logs", { p_limit: 50 });
+    if (error) {
+      const msg = String(error.message || "").toLowerCase();
+      if (error.code === "42883" || error.code === "PGRST202" || msg.includes("does not exist")) {
+        tbody.innerHTML =
+          '<tr><td colspan="5" class="empty-state">RPC <code>list_admin_audit_logs</code> indisponível neste banco (Migration 016 pendente).</td></tr>';
+        return;
+      }
+      throw error;
+    }
+
+    adminAuditLogsList = Array.isArray(data) ? data : [];
+    renderAdminAuditLogs();
+  } catch (err) {
+    console.error("[Admin RBAC] Erro ao carregar logs de auditoria:", err);
+    tbody.innerHTML = `<tr><td colspan="5" class="empty-state">Erro ao carregar auditoria: ${escapeHtml(err.message || "Falha")}</td></tr>`;
+  }
+}
+
+function renderAdminAuditLogs() {
+  const tbody = document.getElementById("admin-audit-tbody");
+  if (!tbody) return;
+
+  if (adminAuditLogsList.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="5" class="empty-state">Nenhuma operação registrada ainda.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = adminAuditLogsList
+    .map((log) => {
+      const dt = log.created_at ? new Date(log.created_at).toLocaleString("pt-BR") : "—";
+      const isRevoke = String(log.action || "").includes("REVOKE");
+      const actionBadge = isRevoke
+        ? `<span class="admin-role-badge inactive">${escapeHtml(log.action)}</span>`
+        : `<span class="admin-role-badge operational">${escapeHtml(log.action)}</span>`;
+      const detailsObj = log.details || {};
+      const detailSummary = [
+        detailsObj.new_role ? `Novo nível: ${detailsObj.new_role}` : null,
+        detailsObj.previous_role ? `Anterior: ${detailsObj.previous_role}` : null,
+        detailsObj.preserved_driver_profile ? "Conta motorista preservada" : null,
+      ]
+        .filter(Boolean)
+        .join(" • ") || JSON.stringify(detailsObj);
+
+      return `
+        <tr>
+          <td style="font-size:11.5px; white-space:nowrap;">${dt}</td>
+          <td>${actionBadge}</td>
+          <td style="font-size:12px;">${escapeHtml(log.target_email || log.target_user_id || "—")}</td>
+          <td style="font-size:12px;">${escapeHtml(log.performed_by_email || log.performed_by || "Sistema")}</td>
+          <td style="font-size:11.5px; color:var(--ink-soft);">${escapeHtml(detailSummary)}</td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
+function openAdminRoleModal(action, target) {
+  const modal = document.getElementById("admin-role-modal");
+  const titleEl = document.getElementById("admin-role-modal-title");
+  const descEl = document.getElementById("admin-role-modal-desc");
+  const summaryEl = document.getElementById("admin-role-modal-summary");
+  const selectWrap = document.getElementById("admin-role-select-wrap");
+  const selectEl = document.getElementById("admin-role-select");
+  const warningEl = document.getElementById("admin-role-modal-warning");
+  const feedbackEl = document.getElementById("admin-role-modal-feedback");
+  const confirmBtn = document.getElementById("btn-confirm-admin-role");
+
+  if (!modal || !target) return;
+
+  pendingAdminAction = { action, target };
+
+  if (feedbackEl) {
+    feedbackEl.textContent = "";
+    feedbackEl.className = "feedback-msg";
+  }
+
+  const isRevoke = action === "revoke";
+  if (titleEl) {
+    titleEl.textContent = isRevoke ? "Revogar Privilégio Administrativo" : "Conceder / Atualizar Permissão Administrativa";
+  }
+  if (descEl) {
+    descEl.textContent = isRevoke
+      ? "A revogação remove imediatamente o acesso ao painel administrativo no banco, sem fallback legado."
+      : "A permissão será gravada de forma soberana no banco PostgreSQL com registro em trilha de auditoria.";
+  }
+  if (summaryEl) {
+    summaryEl.innerHTML = `
+      <div><strong>Usuário:</strong> ${escapeHtml(target.nome || target.email)}</div>
+      <div><strong>E-mail:</strong> ${escapeHtml(target.email || target.id)}</div>
+      <div><strong>Perfil na Frota:</strong> ${target.is_driver ? `Motorista (${escapeHtml(target.driver_status || "Ativo")})` : "Não cadastrado como motorista"}</div>
+    `;
+  }
+
+  if (selectWrap) {
+    selectWrap.classList.toggle("hidden", isRevoke);
+  }
+  if (!isRevoke && selectEl) {
+    selectEl.value = target.role === "admin_master" ? "admin_master" : "admin_operacional";
+  }
+
+  if (warningEl) {
+    if (isRevoke) {
+      warningEl.innerHTML = target.is_driver
+        ? '<i class="fas fa-car"></i> <strong>Frota preservada:</strong> Esta conta é de um motorista. Apenas o privilégio administrativo será revogado; sua conta e corridas no App Motorista permanecerão ativas.'
+        : '<i class="fas fa-triangle-exclamation"></i> Se o usuário for o último Admin Master ativo, o PostgreSQL bloqueará a operação automaticamente.';
+    } else {
+      warningEl.innerHTML = target.is_driver
+        ? '<i class="fas fa-car"></i> Este motorista continuará habilitado para receber e operar corridas no App Motorista normalmente.'
+        : '<i class="fas fa-shield-halved"></i> Evite conceder Admin Master sem necessidade; utilize Admin Operacional para rotina diária.';
+    }
+  }
+
+  if (confirmBtn) {
+    confirmBtn.className = isRevoke ? "btn btn-danger-soft" : "btn btn-primary";
+    confirmBtn.style.width = "auto";
+    confirmBtn.innerHTML = isRevoke
+      ? '<i class="fas fa-ban"></i> Confirmar Revogação'
+      : '<i class="fas fa-check"></i> Confirmar Concessão';
+  }
+
+  modal.classList.remove("hidden");
+}
+
+function closeAdminRoleModal() {
+  const modal = document.getElementById("admin-role-modal");
+  if (modal) modal.classList.add("hidden");
+  pendingAdminAction = null;
+}
+
+async function executeAdminRoleAction() {
+  if (!pendingAdminAction || !supabaseClient) return;
+  const confirmBtn = document.getElementById("btn-confirm-admin-role");
+  const feedbackEl = document.getElementById("admin-role-modal-feedback");
+  const selectEl = document.getElementById("admin-role-select");
+
+  const { action, target } = pendingAdminAction;
+  const isRevoke = action === "revoke";
+
+  if (confirmBtn) confirmBtn.disabled = true;
+  if (feedbackEl) {
+    feedbackEl.className = "feedback-msg info";
+    feedbackEl.textContent = "Executando operação segura no PostgreSQL...";
+  }
+
+  try {
+    if (isRevoke) {
+      const { data, error } = await supabaseClient.rpc("revoke_admin_role", {
+        p_target_user_id: target.id,
+      });
+      if (error) throw error;
+      if (data && data.success === false) {
+        throw new Error(data.message || "Falha ao revogar permissão.");
+      }
+      showNotification("Privilégio administrativo revogado com sucesso.", "success");
+    } else {
+      const role = selectEl ? selectEl.value : "admin_operacional";
+      const { data, error } = await supabaseClient.rpc("grant_admin_role", {
+        p_target_user_id: target.id,
+        p_role: role,
+      });
+      if (error) throw error;
+      if (data && data.success === false) {
+        throw new Error(data.message || "Falha ao conceder permissão.");
+      }
+      showNotification(`Permissão ${role} concedida com sucesso.`, "success");
+    }
+
+    closeAdminRoleModal();
+    await loadAdminsModule();
+    const searchInput = document.getElementById("admin-candidate-search");
+    if (searchInput && searchInput.value.trim().length >= 2) {
+      await searchAdminCandidates();
+    }
+  } catch (err) {
+    console.error("[Admin RBAC] Erro na operação RBAC:", err);
+    if (feedbackEl) {
+      feedbackEl.className = "feedback-msg error";
+      feedbackEl.textContent = err.message || "Erro ao executar operação administrativa.";
+    }
+  } finally {
+    if (confirmBtn) confirmBtn.disabled = false;
   }
 }
 

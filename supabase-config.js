@@ -33,6 +33,53 @@
     }
   };
 
+  // Canais oficiais de suporte padronizados
+  const SUPPORT_CONFIG = {
+    phone1: '+55 (92) 8416-2443',
+    phone1Display: '(92) 8416-2443',
+    phone1Raw: '559284162443',
+    phone2: '+55 (92) 8492-3316',
+    phone2Display: '(92) 8492-3316',
+    phone2Raw: '559284923316'
+  };
+
+  function normalizeCompleteBrPhone(phone) {
+    if (!phone) return null;
+    let digits = String(phone).replace(/\D/g, '');
+    if (digits.length === 12 || digits.length === 13) {
+      if (!digits.startsWith('55')) return null;
+      digits = digits.slice(2);
+    }
+    if (digits.length !== 10 && digits.length !== 11) return null;
+    if (/^(\d)\1+$/.test(digits)) return null;
+    const ddd = Number(digits.slice(0, 2));
+    if (Number.isNaN(ddd) || ddd < 11 || ddd > 99) return null;
+    if (digits.length === 11 && digits[2] !== '9' && digits[2] !== '8') return null;
+    return '55' + digits;
+  }
+
+  function buildSafeWhatsAppUrl(phone, message) {
+    const normalized = normalizeCompleteBrPhone(phone);
+    if (!normalized) return null;
+    const base = 'https://wa.me/' + normalized;
+    return message ? base + '?text=' + encodeURIComponent(message) : base;
+  }
+
+  function isValidCPF(cpf) {
+    const digits = String(cpf || '').replace(/\D/g, '');
+    if (digits.length !== 11 || /^(\d)\1{10}$/.test(digits)) return false;
+    let sum = 0;
+    for (let i = 0; i < 9; i++) sum += Number(digits[i]) * (10 - i);
+    let d1 = (sum * 10) % 11;
+    if (d1 === 10) d1 = 0;
+    if (d1 !== Number(digits[9])) return false;
+    sum = 0;
+    for (let i = 0; i < 10; i++) sum += Number(digits[i]) * (11 - i);
+    let d2 = (sum * 10) % 11;
+    if (d2 === 10) d2 = 0;
+    return d2 === Number(digits[10]);
+  }
+
   if (typeof window !== 'undefined') {
     window.SUPABASE_URL = SUPABASE_URL;
     window.SUPABASE_KEY = SUPABASE_KEY;
@@ -40,7 +87,14 @@
     window.SR_CONFIG = {
       SUPABASE_URL: SUPABASE_URL,
       SUPABASE_KEY: SUPABASE_KEY,
-      APPS: APPS_CONFIG
+      APPS: APPS_CONFIG,
+      SUPPORT: SUPPORT_CONFIG,
+      FEATURES: {
+        MIGRATION_016_ENABLED: window.SR_MIGRATION_016_ENABLED === true
+      },
+      normalizeCompleteBrPhone: normalizeCompleteBrPhone,
+      buildSafeWhatsAppUrl: buildSafeWhatsAppUrl,
+      isValidCPF: isValidCPF
     };
 
     if (window.supabase && !window.supabaseClient && SUPABASE_KEY) {

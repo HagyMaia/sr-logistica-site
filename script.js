@@ -145,19 +145,19 @@
     const openPwaGuide = (appName) => {
       if (!pwaModal) return;
       const isMotorista = appName === "motorista";
-      const appConfig = window.SR_CONFIG?.APPS?.[isMotorista ? "motorista" : "passageiro"];
+      const appConfig = window.SR_CONFIG?.APPS?.[isMotorista ? "MOTORISTA" : "PASSAGEIRO"];
       const targetUrl =
-        appConfig?.url ||
+        appConfig?.URL ||
         (isMotorista
           ? "https://mobipro-360-mdrg.vercel.app"
           : "https://srlogistica-passageiro-main.vercel.app");
       const appTitle =
-        appConfig?.name ||
+        appConfig?.NAME ||
         (isMotorista
           ? "SR Motorista (MobiPro 360)"
           : "SR Logística Passageiro");
       const qrCode =
-        appConfig?.qrCode ||
+        appConfig?.QR_CODE ||
         (isMotorista
           ? "assets/img/qr-motorista.png"
           : "assets/img/qr-passageiro.png");
@@ -193,84 +193,258 @@
     });
 
     // =========================================================================
-    // Formulário de Cadastro de Passageiro (Salva direto no Supabase)
+    // Formulário de Cadastro de Passageiro (Autenticação + RPC Atômica)
     // =========================================================================
     const passForm = document.getElementById("passenger-register-form");
     const passFeedback = document.getElementById("pass-form-feedback");
     const passBtn = document.getElementById("btn-pass-submit");
+    const passModalityEl = document.getElementById("pass-modalidade");
+    const passCompanyInput = document.getElementById("pass-empresa");
+    const passCompanyReqEl = document.getElementById("pass-empresa-req");
+
+    if (passModalityEl && passCompanyInput) {
+      const syncModalityUI = () => {
+        const isEmpresa = passModalityEl.value === "EMPRESA";
+        passCompanyInput.required = isEmpresa;
+        if (passCompanyReqEl) {
+          passCompanyReqEl.textContent = isEmpresa ? "*" : "(Opcional para Particular)";
+        }
+      };
+      passModalityEl.addEventListener("change", syncModalityUI);
+      syncModalityUI();
+    }
 
     if (passForm) {
       passForm.addEventListener("submit", async (e) => {
         e.preventDefault();
 
+        const modalidade = (document.getElementById("pass-modalidade")?.value || "PARTICULAR").toUpperCase();
         const nome = document.getElementById("pass-nome")?.value.trim();
         const telefone = document.getElementById("pass-telefone")?.value.trim();
         const email = document.getElementById("pass-email")?.value.trim().toLowerCase();
-        const cpf = document.getElementById("pass-cpf")?.value.trim();
-        const empresa = document.getElementById("pass-empresa")?.value.trim();
+        const cpfRaw = document.getElementById("pass-cpf")?.value.trim();
+        const cpfDigits = (cpfRaw || "").replace(/\D/g, "");
+        const password = document.getElementById("pass-password")?.value || "";
+        const empresaInput = document.getElementById("pass-empresa")?.value.trim();
         const setor = document.getElementById("pass-setor")?.value.trim();
 
-        if (!nome || !telefone || !email || !empresa) {
+        const srCfg = window.SR_CONFIG || {};
+        const showFormError = (msg) => {
           if (passFeedback) {
+            passFeedback.style.display = "block";
             passFeedback.className = "pass-feedback error";
-            passFeedback.innerHTML = "<strong>Campos obrigatórios:</strong> Preencha Nome, Telefone, E-mail e Empresa.";
+            passFeedback.innerHTML = msg;
           }
+        };
+
+        if (!["PARTICULAR", "EMPRESA"].includes(modalidade)) {
+          showFormError("<strong>Modalidade inválida:</strong> Selecione Particular ou Empresa Conveniada.");
+          return;
+        }
+        if (!nome || nome.length < 3) {
+          showFormError("<strong>Nome obrigatório:</strong> Informe seu nome completo.");
+          return;
+        }
+        if (!srCfg.normalizeCompleteBrPhone || !srCfg.normalizeCompleteBrPhone(telefone)) {
+          showFormError("<strong>Telefone inválido:</strong> Informe um número brasileiro completo com DDD (ex: (92) 99999-9999).");
+          return;
+        }
+        if (!srCfg.isValidCPF || !srCfg.isValidCPF(cpfDigits)) {
+          showFormError("<strong>CPF inválido:</strong> Informe um CPF válido com 11 dígitos.");
+          return;
+        }
+        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          showFormError("<strong>E-mail inválido:</strong> Informe um endereço de e-mail válido.");
+          return;
+        }
+        if (!password || password.length < 6) {
+          showFormError("<strong>Senha obrigatória:</strong> Crie uma senha com pelo menos 6 caracteres.");
+          return;
+        }
+        if (modalidade === "EMPRESA" && !empresaInput) {
+          showFormError("<strong>Empresa obrigatória:</strong> Informe a empresa conveniada para Voucher Corporativo.");
           return;
         }
 
+        const cleanEmpresa = modalidade === "EMPRESA" ? empresaInput : (empresaInput || "Passageiro Particular");
+        const cleanSetor = modalidade === "EMPRESA" ? (setor || "Geral / Operações") : "Particular";
+
         if (passBtn) {
           passBtn.disabled = true;
-          passBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Enviando e salvando dados...';
+          passBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Autenticando e gravando cadastro...';
         }
         if (passFeedback) passFeedback.style.display = "none";
 
         try {
           const supabase = window._srSupabase || (window.supabase && SUPABASE_KEY ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null);
-          if (!supabase) throw new Error("Cliente de banco de dados não inicializado.");
+          if (!supabase || !supabase.auth) throw new Error("Cliente de autenticação indisponível.");
 
-          const newId = (typeof crypto !== "undefined" && crypto.randomUUID) ? crypto.randomUUID() : `pass-${Date.now()}`;
+          const passengerAppUrl = srCfg.APPS?.PASSAGEIRO?.URL || "https://srlogistica-passageiro-main.vercel.app";
+          const signUpMeta = {
+            name: nome,
+            nome: nome,
+            phone: telefone,
+            telefone: telefone,
+            cpf: cpfDigits,
+            tipo_passageiro: modalidade,
+            account_type: modalidade === "EMPRESA" ? "empresa" : "particular",
+            empresa: cleanEmpresa,
+            company: cleanEmpresa,
+            setor: cleanSetor,
+            department: cleanSetor,
+            matricula: "Site Oficial",
+            turno: modalidade === "EMPRESA" ? "Turno Comercial" : "Particular",
+            origem: "Site Oficial",
+            cadastro_completo: "true"
+          };
 
-          const { data, error } = await supabase.from("passageiros").insert([
-            {
-              id: newId,
-              nome: nome,
-              nome_social: nome.split(" ")[0],
-              nome_completo: nome,
-              cpf: cpf || "Não informado",
-              telefone: telefone,
-              email: email,
-              empresa: empresa,
-              setor: setor || "Geral / Operações",
-              matricula: "Site Oficial",
-              turno: "Turno Comercial",
-              origem: "Site Oficial",
-              status: "Pendente",
-              foto_status: "Pendente",
-              payment_preference: "VOUCHER",
-              voucher_habilitado: false,
-              created_at: new Date().toISOString()
+          let activeSession = null;
+          let authUserId = null;
+
+          const { data: authData, error: authError } = await supabase.auth.signUp({
+            email: email,
+            password: password,
+            options: {
+              emailRedirectTo: `${passengerAppUrl}/auth/callback?next=/cadastro`,
+              data: signUpMeta
             }
-          ]);
+          });
 
-          if (error) {
-            throw error;
+          if (authError) {
+            const errMsgLower = (authError.message || "").toLowerCase();
+            if (errMsgLower.includes("already registered") || errMsgLower.includes("already exists")) {
+              const { data: signInData, error: signInErr } = await supabase.auth.signInWithPassword({
+                email: email,
+                password: password
+              });
+              if (signInErr || !signInData?.session || !signInData?.user?.id) {
+                throw new Error("Este e-mail já possui conta. Use o App Passageiro para entrar ou redefinir sua senha.");
+              }
+              activeSession = signInData.session;
+              authUserId = signInData.user.id;
+              await supabase.auth.updateUser({ data: signUpMeta });
+            } else {
+              throw authError;
+            }
+          } else {
+            activeSession = authData?.session || null;
+            authUserId = authData?.user?.id || null;
           }
 
-          const zapMsg = encodeURIComponent(
-            `Olá Central SR Logística! Acabei de me cadastrar no site como passageiro (${nome}, Empresa: ${empresa}, Telefone: ${telefone}) e solicito liberação do meu Voucher Corporativo.`
-          );
+          if (!authUserId) {
+            throw new Error("Não foi possível registrar sua identidade de acesso. Tente novamente.");
+          }
+
+          const supportNumber = srCfg.SUPPORT?.phone1Raw || "559284162443";
+          const zapText = `Olá Central SR Logística! Solicitei meu cadastro pelo site (${nome}, Modalidade: ${modalidade}, Empresa: ${cleanEmpresa}, Telefone: ${telefone}) e gostaria de acompanhar a liberação.`;
+          const safeZapUrl = srCfg.buildSafeWhatsAppUrl ? srCfg.buildSafeWhatsAppUrl(supportNumber, zapText) : null;
+
+          if (!activeSession) {
+            if (passFeedback) {
+              passFeedback.style.display = "block";
+              passFeedback.className = "pass-feedback success";
+              passFeedback.innerHTML = `
+                <strong><i class="fas fa-envelope-open-text"></i> Confirme seu E-mail para Concluir!</strong><br>
+                Enviamos um link de confirmação para <strong>${email}</strong>.<br>
+                <small style="display:block; margin:6px 0 8px; color:inherit; opacity:0.9;">
+                  Por segurança, seu cadastro na central da SR Logística só é efetivado após você clicar no link enviado ao seu e-mail.
+                </small>
+                ${safeZapUrl ? `<a href="${safeZapUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block; margin-top:6px; background:#268269; color:#fff; padding:8px 16px; border-radius:8px; font-weight:700; text-decoration:none;"><i class="fab fa-whatsapp"></i> Suporte: ${srCfg.SUPPORT?.phone1 || "+55 (92) 8416-2443"}</a>` : ""}
+              `;
+            }
+            passForm.reset();
+            return;
+          }
+
+          if (srCfg.FEATURES && srCfg.FEATURES.MIGRATION_016_ENABLED === true) {
+            const { data: rpcData, error: rpcError } = await supabase.rpc("register_passenger_atomic", {
+              p_id: authUserId,
+              p_email: email,
+              p_nome: nome,
+              p_telefone: telefone,
+              p_cpf: cpfDigits,
+              p_tipo_chave_pix: "CPF",
+              p_chave_pix: cpfDigits,
+              p_tipo_passageiro: modalidade,
+              p_empresa: cleanEmpresa,
+              p_cnpj_empresa: null,
+              p_centro_custo: null,
+              p_matricula: "Site Oficial",
+              p_cargo_setor: cleanSetor,
+              p_turno: modalidade === "EMPRESA" ? "Turno Comercial" : "Particular",
+              p_endereco_embarque: null
+            });
+
+            if (rpcError) {
+              throw rpcError;
+            }
+            if (!rpcData || rpcData.success !== true) {
+              throw new Error(rpcData?.error || "O servidor não confirmou a persistência do cadastro.");
+            }
+          } else {
+            // Compatibilidade com banco ainda na Migration 015: upsert estritamente autenticado (sem RPC 016 e sem placeholders)
+            const nowIso = new Date().toISOString();
+            const isEmpresa = modalidade === "EMPRESA";
+            const { error: passErr } = await supabase.from("passageiros").upsert([
+              {
+                id: authUserId,
+                nome: nome,
+                nome_social: nome.split(" ")[0],
+                nome_completo: nome,
+                cpf: cpfDigits,
+                telefone: telefone,
+                email: email,
+                empresa: cleanEmpresa,
+                setor: cleanSetor,
+                matricula: "Site Oficial",
+                turno: isEmpresa ? "Turno Comercial" : "Particular",
+                payment_preference: isEmpresa ? "VOUCHER" : "PIX",
+                status: "Pendente",
+                is_approved: false,
+                foto_status: "Pendente",
+                voucher_habilitado: false,
+                solicitacao_pendente: true,
+                origem: isEmpresa ? "Site Oficial (Empresa)" : "Site Oficial (Particular)",
+                updated_at: nowIso
+              }
+            ], { onConflict: "id" });
+
+            if (passErr) {
+              throw passErr;
+            }
+
+            const { error: profErr } = await supabase.from("profiles").upsert([
+              {
+                id: authUserId,
+                email: email,
+                name: nome,
+                nome: nome,
+                phone: telefone,
+                telefone: telefone,
+                role: "passenger",
+                status: "pending",
+                is_approved: false,
+                approved: false,
+                foto_status: "Pendente",
+                solicitacao_pendente: true
+              }
+            ], { onConflict: "id" });
+
+            if (profErr) {
+              console.warn("Aviso ao sincronizar profile (Mig 015):", profErr.message);
+            }
+          }
 
           if (passFeedback) {
+            passFeedback.style.display = "block";
             passFeedback.className = "pass-feedback success";
             passFeedback.innerHTML = `
-              <strong><i class="fas fa-circle-check"></i> Cadastro Enviado com Sucesso!</strong><br>
-              Seus dados foram enviados para homologação da SR Logística.<br>
+              <strong><i class="fas fa-circle-check"></i> Cadastro Gravado e Enviado para Aprovação!</strong><br>
+              Sua conta foi autenticada e registrada com sucesso na central da SR Logística.<br>
               <small style="display:block; margin:6px 0 8px; color:inherit; opacity:0.9;">
-                <i class="fas fa-circle-info"></i> O faturamento via <strong>Voucher Corporativo</strong> será ativado após validação administrativa. Viagens particulares via PIX já estão liberadas no aplicativo.
+                <i class="fas fa-circle-info"></i> O faturamento via <strong>Voucher Corporativo</strong> será ativado após análise administrativa.
               </small>
-              <a href="https://wa.me/5592984162443?text=${zapMsg}" target="_blank" style="display:inline-block; margin-top:6px; background:#268269; color:#fff; padding:8px 16px; border-radius:8px; font-weight:700; text-decoration:none;">
-                <i class="fab fa-whatsapp"></i> Agilizar Homologação via WhatsApp
-              </a>
+              ${safeZapUrl ? `<a href="${safeZapUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block; margin-top:6px; background:#268269; color:#fff; padding:8px 16px; border-radius:8px; font-weight:700; text-decoration:none;"><i class="fab fa-whatsapp"></i> Agilizar Homologação via WhatsApp</a>` : ""}
             `;
           }
 
@@ -278,8 +452,9 @@
         } catch (err) {
           console.error("Erro ao cadastrar passageiro:", err);
           if (passFeedback) {
+            passFeedback.style.display = "block";
             passFeedback.className = "pass-feedback error";
-            passFeedback.innerHTML = `<strong>Erro ao salvar dados:</strong> ${err.message || "Tente novamente ou fale conosco no WhatsApp."}`;
+            passFeedback.innerHTML = `<strong>Erro ao concluir cadastro:</strong> ${err.message || "Tente novamente ou fale conosco no WhatsApp."}`;
           }
         } finally {
           if (passBtn) {

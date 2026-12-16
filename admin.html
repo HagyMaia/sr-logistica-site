@@ -131,6 +131,10 @@
                         <i class="fas fa-bullhorn"></i>
                         <span>Comunicados</span>
                     </a>
+                    <a href="#admins" class="side-link" data-view="admins">
+                        <i class="fas fa-user-shield"></i>
+                        <span>Administradores</span>
+                    </a>
                     <a href="#security" class="side-link" data-view="security">
                         <i class="fas fa-lock"></i>
                         <span>Segurança</span>
@@ -159,6 +163,7 @@
                         <h1 id="dashboard-title">Visão geral</h1>
                     </div>
                     <div class="topbar-actions">
+                        <span id="admin-role-badge" class="admin-role-badge operational">Admin</span>
                         <span class="status-dot"><i></i> Sistema online</span>
                         <div class="avatar" id="admin-avatar">SR</div>
                     </div>
@@ -847,6 +852,134 @@
                             </button>
                             <div id="password-feedback" class="feedback-msg" aria-live="polite"></div>
                         </form>
+                    </section>
+                </div>
+
+                <!-- 9. Administradores & Controle de Acesso RBAC -->
+                <div class="view" id="view-admins">
+                    <div class="page-heading">
+                        <div>
+                            <span class="eyebrow">Segurança &amp; Governança RBAC</span>
+                            <h2>Administradores</h2>
+                            <p>Gerencie níveis de acesso Master e Operacional, motoristas promovidos e trilha de auditoria imutável.</p>
+                        </div>
+                        <button type="button" class="btn btn-secondary" id="btn-refresh-admins" style="width:auto;">
+                            <i class="fas fa-rotate"></i> Atualizar Dados
+                        </button>
+                    </div>
+
+                    <div id="admin-role-banner" class="admin-role-banner">
+                        <div>
+                            <strong id="admin-banner-title">Verificando nível de acesso...</strong>
+                            <small id="admin-banner-desc" style="display:block; color:var(--ink-soft); margin-top:3px;">
+                                Permissões administrativas validadas exclusivamente pelo PostgreSQL.
+                            </small>
+                        </div>
+                        <span id="admin-banner-pill" class="admin-role-badge operational">Carregando...</span>
+                    </div>
+
+                    <section class="metric-grid-4">
+                        <article class="metric-card">
+                            <span class="metric-label">Admins Ativos</span>
+                            <strong id="admin-kpi-total">0</strong>
+                            <span class="metric-note positive"><i class="fas fa-shield-halved"></i> Contas ativas</span>
+                        </article>
+                        <article class="metric-card">
+                            <span class="metric-label">Admin Master</span>
+                            <strong id="admin-kpi-masters">0</strong>
+                            <span class="metric-note warning"><i class="fas fa-crown"></i> Último master protegido</span>
+                        </article>
+                        <article class="metric-card">
+                            <span class="metric-label">Admin Operacional</span>
+                            <strong id="admin-kpi-ops">0</strong>
+                            <span class="metric-note neutral"><i class="fas fa-user-gear"></i> Operação diária</span>
+                        </article>
+                        <article class="metric-card">
+                            <span class="metric-label">Motoristas c/ Admin</span>
+                            <strong id="admin-kpi-driver-admins">0</strong>
+                            <span class="metric-note positive"><i class="fas fa-car"></i> Frota preservada</span>
+                        </article>
+                    </section>
+
+                    <!-- Busca de Candidatos (Motoristas e Usuários Cadastrados) -->
+                    <section class="panel" id="admin-grant-panel" style="margin-bottom:18px;">
+                        <div class="panel-heading" style="margin-bottom:14px;">
+                            <div>
+                                <span class="eyebrow">Conceder Permissões</span>
+                                <h2>Buscar Motoristas e Usuários Cadastrados</h2>
+                                <small style="display:block; color:var(--ink-soft); font-size:12px; margin-top:4px;">
+                                    Motoristas promovidos mantêm todas as funções do App Motorista. Apenas Admin Master pode conceder ou revogar acessos.
+                                </small>
+                            </div>
+                        </div>
+                        <form id="admin-candidate-search-form" class="admin-search-row">
+                            <input type="text" id="admin-candidate-search" placeholder="Buscar por nome ou e-mail (mín. 2 caracteres)..." minlength="2">
+                            <button type="submit" class="btn btn-primary" id="btn-search-admin-candidates" style="width:auto;">
+                                <i class="fas fa-magnifying-glass"></i> Buscar Usuário
+                            </button>
+                        </form>
+                        <div id="admin-candidate-results" class="admin-candidate-list">
+                            <p class="empty-state" style="padding:14px 0;">Digite o nome ou e-mail de um motorista ou usuário cadastrado para conceder acesso administrativo.</p>
+                        </div>
+                    </section>
+
+                    <!-- Listagem de Administradores -->
+                    <section class="panel" style="margin-bottom:18px; padding:0; overflow:hidden;">
+                        <div style="padding:20px 24px 14px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                            <div>
+                                <span class="eyebrow">Controle Soberano</span>
+                                <h2 style="margin:4px 0 0;">Administradores Cadastrados</h2>
+                            </div>
+                            <span style="font-size:11px; color:var(--ink-soft);">Fonte oficial: <code>public.list_admin_users()</code></span>
+                        </div>
+                        <div class="approval-table-wrap" style="border:0; border-radius:0;">
+                            <table class="approval-table">
+                                <thead>
+                                    <tr>
+                                        <th>Administrador</th>
+                                        <th>Nível de Acesso</th>
+                                        <th>Vínculo Operacional</th>
+                                        <th>Status</th>
+                                        <th>Concedido por / Data</th>
+                                        <th>Ações</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="admin-users-tbody">
+                                    <tr>
+                                        <td colspan="6" class="loading-state">Carregando lista de administradores...</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
+
+                    <!-- Histórico de Auditoria Administrativa -->
+                    <section class="panel" style="padding:0; overflow:hidden;">
+                        <div style="padding:20px 24px 14px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                            <div>
+                                <span class="eyebrow">Auditoria Imutável</span>
+                                <h2 style="margin:4px 0 0;">Histórico de Operações Administrativas</h2>
+                            </div>
+                            <span style="font-size:11px; color:var(--ink-soft);">Registros protegidos contra adulteração no banco</span>
+                        </div>
+                        <div class="approval-table-wrap" style="border:0; border-radius:0;">
+                            <table class="approval-table">
+                                <thead>
+                                    <tr>
+                                        <th>Data / Hora</th>
+                                        <th>Ação</th>
+                                        <th>Usuário Alvo</th>
+                                        <th>Executado por</th>
+                                        <th>Detalhes</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="admin-audit-tbody">
+                                    <tr>
+                                        <td colspan="5" class="loading-state">Carregando histórico de auditoria...</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
                     </section>
                 </div>
             </div>
@@ -1551,6 +1684,43 @@
                 </div>
                 <div id="reset-password-feedback" class="feedback-msg" aria-live="polite"></div>
             </form>
+        </div>
+    </div>
+
+    <!-- Modal de Confirmação de Operação Sensível RBAC -->
+    <div id="admin-role-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="admin-role-modal-title">
+        <div class="modal-card" style="max-width:480px;">
+            <button id="close-admin-role-modal" class="modal-close-btn" aria-label="Fechar modal">
+                <i class="fas fa-xmark"></i>
+            </button>
+            <div class="eyebrow" style="margin-bottom:6px; color:var(--amber);">
+                <i class="fas fa-shield-halved"></i> Confirmação de Segurança RBAC
+            </div>
+            <h2 id="admin-role-modal-title" style="margin:0 0 8px; font-size:21px; letter-spacing:-.04em;">Confirmar Alteração Administrativa</h2>
+            <p id="admin-role-modal-desc" style="color:var(--ink-soft); font-size:12.5px; margin:0 0 14px;"></p>
+
+            <div id="admin-role-modal-summary" style="background:var(--paper); border:1px solid var(--line); border-radius:10px; padding:12px 14px; font-size:12px; margin-bottom:14px;"></div>
+
+            <div id="admin-role-select-wrap" class="form-group">
+                <label for="admin-role-select">Nível de Acesso a Conceder *</label>
+                <select id="admin-role-select">
+                    <option value="admin_operacional">Admin Operacional (Aprovações, Frota e Despacho)</option>
+                    <option value="admin_master">Admin Master (Controle Total + Gerência de Admins)</option>
+                </select>
+            </div>
+
+            <div id="admin-role-modal-warning" style="background:var(--amber-soft); border:1px solid #f5d083; border-radius:8px; padding:10px 12px; font-size:11.5px; color:#7c4a03; margin-bottom:14px;"></div>
+
+            <div id="admin-role-modal-feedback" class="feedback-msg" aria-live="polite"></div>
+
+            <div class="form-actions" style="margin-top:16px; display:flex; flex-direction:row; gap:10px; justify-content:flex-end;">
+                <button type="button" class="btn btn-secondary" id="btn-cancel-admin-role" style="width:auto;">
+                    Cancelar
+                </button>
+                <button type="button" class="btn btn-primary" id="btn-confirm-admin-role" style="width:auto;">
+                    <i class="fas fa-check"></i> Confirmar Operação
+                </button>
+            </div>
         </div>
     </div>
 
