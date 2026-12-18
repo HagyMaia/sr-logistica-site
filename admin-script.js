@@ -3232,41 +3232,116 @@ function renderPassengersBase() {
 }
 
 // --- FUNÇÕES DE APROVAÇÃO & GESTÃO DE PASSAGEIROS ---
+function generateSafeUUID() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+async function createIsolatedAuthInvite({ email, role, name, phone, extraMeta }) {
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  if (!cleanEmail || !window.supabase || !window.SUPABASE_URL || !window.SUPABASE_KEY) {
+    return { userId: null, inviteSent: false, reason: "E-mail ou cliente Auth indisponível" };
+  }
+
+  const resetRedirect =
+    role === "driver"
+      ? `${(window.SR_CONFIG?.APPS?.MOTORISTA?.URL || "https://mobipro-360-mdrg.vercel.app").replace(/\/$/, "")}/atualizar-senha?mode=reset`
+      : `${(window.SR_CONFIG?.APPS?.PASSAGEIRO?.URL || "https://srlogistica-passageiro-main.vercel.app").replace(/\/$/, "")}/redefinir-senha?mode=reset`;
+
+  // Cliente isolado sem persistência para NÃO derrubar a sessão atual do administrador
+  const inviteClient = window.supabase.createClient(window.SUPABASE_URL, window.SUPABASE_KEY, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
+
+  const tempPassword = `${generateSafeUUID()}!Aa9`;
+  let userId = null;
+
+  const { data: signUpData, error: signUpErr } = await inviteClient.auth.signUp({
+    email: cleanEmail,
+    password: tempPassword,
+    options: {
+      emailRedirectTo: resetRedirect,
+      data: {
+        role,
+        name,
+        full_name: name,
+        nome: name,
+        phone,
+        telefone: phone,
+        ...(extraMeta || {}),
+      },
+    },
+  });
+
+  if (signUpData?.user?.id) {
+    userId = signUpData.user.id;
+  }
+
+  const { error: resetErr } = await inviteClient.auth.resetPasswordForEmail(cleanEmail, {
+    redirectTo: resetRedirect,
+  });
+
+  if (signUpErr && resetErr) {
+    return {
+      userId,
+      inviteSent: false,
+      reason: resetErr.message || signUpErr.message || "Falha ao enviar convite de senha",
+    };
+  }
+
+  return {
+    userId,
+    inviteSent: !resetErr,
+    reason: resetErr ? resetErr.message : null,
+  };
+}
+
 window.approvePassenger = async function (id) {
   if (!confirm("Deseja homologar o passageiro e liberar o acesso a Voucher Corporativo nas viagens?"))
     return;
 
   try {
     if (supabaseClient) {
-      try {
-        await supabaseClient
-          .from("passageiros")
-          .update({
-            status: "Aprovado",
-            foto_status: "Aprovada",
-            voucher_habilitado: true,
-            updated_at: new Date().toISOString()
-          })
-          .eq("id", id);
-      } catch (_) {}
+      const { error: passErr } = await supabaseClient
+        .from("passageiros")
+        .update({
+          status: "Aprovado",
+          foto_status: "Aprovada",
+          voucher_habilitado: true,
+          updated_at: new Date().toISOString()
+        })
+        .eq("id", id);
 
-      try {
-        await supabaseClient
-          .from("profiles")
-          .update({
-            status: "active",
-            is_approved: true,
-            approved: true,
-            foto_status: "Aprovada",
-            photo_status: "approved",
-            voucher_habilitado: true,
-            updated_at: new Date().toISOString()
-          })
-          .eq("id", id);
-      } catch (_) {}
+      if (passErr && passErr.code !== "PGRST205") {
+        throw passErr;
+      }
+
+      const { error: profErr } = await supabaseClient
+        .from("profiles")
+        .update({
+          status: "active",
+          is_approved: true,
+          approved: true,
+          foto_status: "Aprovada"
+        })
+        .eq("id", id);
+
+      if (profErr && profErr.code !== "PGRST205") {
+        console.warn("Aviso ao sincronizar profile do passageiro:", profErr.message);
+      }
     }
 
-    // Atualiza cache local
+    // Atualiza cache local apenas após confirmação no banco
     const item = passageirosCache.find((p) => String(p.id) === String(id));
     if (item) {
       item.status = "Aprovado";
@@ -3295,35 +3370,36 @@ window.rejectPassenger = async function (id) {
 
   try {
     if (supabaseClient) {
-      try {
-        await supabaseClient
-          .from("passageiros")
-          .update({
-            status: "Reprovado",
-            voucher_habilitado: false,
-            motivo_rejeicao: reason,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", id);
-      } catch (_) {}
+      const { error: passErr } = await supabaseClient
+        .from("passageiros")
+        .update({
+          status: "Reprovado",
+          voucher_habilitado: false,
+          motivo_rejeicao: reason,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", id);
 
-      try {
-        await supabaseClient
-          .from("profiles")
-          .update({
-            status: "blocked",
-            is_approved: false,
-            approved: false,
-            voucher_habilitado: false,
-            motivo_rejeicao: reason,
-            rejection_reason: reason,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", id);
-      } catch (_) {}
+      if (passErr && passErr.code !== "PGRST205") {
+        throw passErr;
+      }
+
+      const { error: profErr } = await supabaseClient
+        .from("profiles")
+        .update({
+          status: "blocked",
+          is_approved: false,
+          approved: false,
+          motivo_rejeicao: reason
+        })
+        .eq("id", id);
+
+      if (profErr && profErr.code !== "PGRST205") {
+        console.warn("Aviso ao sincronizar profile reprovado:", profErr.message);
+      }
     }
 
-    // Atualiza cache local
+    // Atualiza cache local apenas após confirmação no banco
     const item = passageirosCache.find((p) => String(p.id) === String(id));
     if (item) {
       item.status = "Reprovado";
@@ -3432,6 +3508,7 @@ function setupPassengerModal() {
       const dept = document.getElementById("pass-dept")?.value.trim();
       const shift = document.getElementById("pass-shift")?.value.trim();
       const address = document.getElementById("pass-address")?.value.trim();
+      const sendInvite = Boolean(document.getElementById("pass-send-invite")?.checked);
 
       if (!name || !phone || !company) {
         if (feedback) {
@@ -3441,43 +3518,74 @@ function setupPassengerModal() {
         return;
       }
 
-      const newPassenger = {
-        id: "pass-" + Date.now(),
-        foto_url: photoUrl || null,
-        avatar_url: photoUrl || null,
-        foto_status: photoStatus,
-        payment_preference: "VOUCHER",
-        voucher_habilitado: false,
-        nome: social || name,
-        nome_social: social || name.split(" ")[0],
-        nome_completo: name,
-        cpf: cpf || "Não informado",
-        telefone: phone,
-        email: email || null,
-        empresa: company,
-        setor: dept || "Operações",
-        matricula: shift || "Turno Padrão",
-        turno: shift || "Turno Padrão",
-        endereco: address || null,
-        origem: "App Passageiro",
-        status: "Pendente",
-        created_at: new Date().toISOString(),
-      };
-
       if (feedback) {
         feedback.textContent = "Enviando cadastro...";
         feedback.className = "feedback-msg info";
       }
 
       try {
+        let authUserId = null;
+        let inviteResult = { userId: null, inviteSent: false, reason: null };
+        if (sendInvite && email) {
+          inviteResult = await createIsolatedAuthInvite({
+            email,
+            role: "passenger",
+            name,
+            phone,
+            extraMeta: { company, empresa: company },
+          });
+          authUserId = inviteResult.userId;
+        }
+
+        const newPassenger = {
+          id: authUserId || generateSafeUUID(),
+          foto_url: photoUrl || null,
+          avatar_url: photoUrl || null,
+          foto_status: photoStatus,
+          payment_preference: "VOUCHER",
+          voucher_habilitado: false,
+          nome: social || name,
+          nome_social: social || name.split(" ")[0],
+          nome_completo: name,
+          cpf: cpf || "Não informado",
+          telefone: phone,
+          email: email || null,
+          empresa: company,
+          setor: dept || "Operações",
+          matricula: shift || "Turno Padrão",
+          turno: shift || "Turno Padrão",
+          endereco: address || null,
+          origem: "Painel Admin",
+          status: "Pendente",
+          created_at: new Date().toISOString(),
+        };
+
         if (supabaseClient) {
           const { error } = await supabaseClient
             .from("passageiros")
-            .insert([newPassenger]);
+            .upsert([newPassenger], { onConflict: "id" });
           if (error && error.code !== "PGRST205") throw error;
+
+          if (authUserId) {
+            await supabaseClient
+              .from("profiles")
+              .upsert({
+                id: authUserId,
+                role: "passenger",
+                name: newPassenger.nome_completo,
+                nome: newPassenger.nome,
+                email: email.toLowerCase(),
+                phone,
+                telefone: phone,
+                status: "pending",
+                is_approved: false,
+                approved: false,
+                foto_status: photoStatus,
+              }, { onConflict: "id" });
+          }
         }
 
-        // Salva no cache local
+        // Salva no cache local apenas após persistência real no banco
         passageirosCache.unshift(newPassenger);
         localStorage.setItem(
           "sr_passageiros_cache",
@@ -3485,8 +3593,9 @@ function setupPassengerModal() {
         );
 
         if (feedback) {
-          feedback.textContent =
-            "Cadastro enviado com sucesso! Solicitação aguardando aprovação na fila.";
+          feedback.textContent = inviteResult.inviteSent
+            ? "Cadastro salvo na fila de aprovação e convite de senha enviado por e-mail!"
+            : "Cadastro salvo na fila de aprovação com sucesso!";
           feedback.className = "feedback-msg success";
         }
 
@@ -3788,7 +3897,37 @@ window.changeDriverCategory = async function (driverId, newCategory) {
       ? "Este motorista agora receberá APENAS corridas em Voucher corporativo."
       : "Este motorista agora receberá os DOIS tipos de corridas (Voucher e Particulares).";
 
-    // 1. Atualiza cache em memória imediatamente
+    // 1. Atualiza no Supabase ANTES de confirmar no cache local
+    if (supabaseClient) {
+      const { error: errFull } = await supabaseClient
+        .from("motoristas")
+        .update({
+          categoria_tipo: catTipo,
+          categoria: isEmpresa ? "Empresa" : "Particular",
+          recebe_voucher: true,
+          recebe_particular: !isEmpresa,
+          updated_at: new Date().toISOString()
+        })
+        .eq("id", driverId);
+
+      if (errFull) {
+        console.warn("Tentando fallback de atualização de categoria:", errFull.message);
+        const { error: errTipo } = await supabaseClient
+          .from("motoristas")
+          .update({ categoria_tipo: catTipo })
+          .eq("id", driverId);
+
+        if (errTipo) {
+          const { error: errCat } = await supabaseClient
+            .from("motoristas")
+            .update({ categoria: isEmpresa ? "Empresa" : "Particular" })
+            .eq("id", driverId);
+          if (errCat) throw errCat;
+        }
+      }
+    }
+
+    // 2. Atualiza cache em memória e LocalStorage apenas após confirmação
     const item = motoristasCache.find((m) => String(m.id) === String(driverId));
     if (item) {
       item.categoria_tipo = catTipo;
@@ -3797,41 +3936,7 @@ window.changeDriverCategory = async function (driverId, newCategory) {
       item.recebe_particular = !isEmpresa;
       item.updated_at = new Date().toISOString();
     }
-    // 2. Persistir no LocalStorage imediatamente
     localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
-
-    // 3. Atualizar no Supabase com resiliência de schema
-    if (supabaseClient) {
-      try {
-        const { error: errFull } = await supabaseClient
-          .from("motoristas")
-          .update({
-            categoria_tipo: catTipo,
-            categoria: isEmpresa ? "Empresa" : "Particular",
-            recebe_voucher: true,
-            recebe_particular: !isEmpresa,
-            updated_at: new Date().toISOString()
-          })
-          .eq("id", driverId);
-
-        if (errFull) {
-          console.warn("Tentando fallback de atualização de categoria:", errFull.message);
-          const { error: errTipo } = await supabaseClient
-            .from("motoristas")
-            .update({ categoria_tipo: catTipo })
-            .eq("id", driverId);
-
-          if (errTipo) {
-            await supabaseClient
-              .from("motoristas")
-              .update({ categoria: isEmpresa ? "Empresa" : "Particular" })
-              .eq("id", driverId);
-          }
-        }
-      } catch (dbErr) {
-        console.warn("Aviso ao sincronizar categoria no Supabase (salvo localmente):", dbErr);
-      }
-    }
 
     showNotification(`Categoria salva: ${catLabel}! ${ruleLabel}`, "success");
     renderOverviewApprovals();
@@ -3846,15 +3951,6 @@ window.changeDriverCategory = async function (driverId, newCategory) {
 window.approveDriver = async function (driverId) {
   if (!confirm("Deseja aprovar / reativar este motorista para a operação?")) return;
   try {
-    const item = motoristasCache.find((m) => String(m.id) === String(driverId));
-    if (item) {
-      item.status = "Aprovado";
-      item.vehicle_status = "Aprovado";
-      item.foto_status = "Aprovada";
-      item.updated_at = new Date().toISOString();
-    }
-    localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
-
     if (supabaseClient) {
       const { error } = await supabaseClient
         .from("motoristas")
@@ -3866,8 +3962,30 @@ window.approveDriver = async function (driverId) {
         })
         .eq("id", driverId);
 
-      if (error && error.code !== "PGRST205") console.warn("Supabase update status:", error);
+      if (error && error.code !== "PGRST205") throw error;
+
+      const { error: profErr } = await supabaseClient
+        .from("profiles")
+        .update({
+          status: "active",
+          is_approved: true,
+          approved: true,
+          foto_status: "Aprovada"
+        })
+        .eq("id", driverId);
+      if (profErr && profErr.code !== "PGRST205") {
+        console.warn("Aviso ao sincronizar profile do motorista:", profErr.message);
+      }
     }
+
+    const item = motoristasCache.find((m) => String(m.id) === String(driverId));
+    if (item) {
+      item.status = "Aprovado";
+      item.vehicle_status = "Aprovado";
+      item.foto_status = "Aprovada";
+      item.updated_at = new Date().toISOString();
+    }
+    localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
 
     showNotification("Motorista e foto homologados com sucesso!", "success");
     updateMetrics();
@@ -3882,6 +4000,23 @@ window.approveDriver = async function (driverId) {
 window.rejectDriver = async function (driverId) {
   if (!confirm("Deseja desativar / reprovar este motorista?")) return;
   try {
+    if (supabaseClient) {
+      const { error } = await supabaseClient
+        .from("motoristas")
+        .update({ status: "Reprovado", vehicle_status: "Reprovado", updated_at: new Date().toISOString() })
+        .eq("id", driverId);
+
+      if (error && error.code !== "PGRST205") throw error;
+
+      const { error: profErr } = await supabaseClient
+        .from("profiles")
+        .update({ status: "blocked", is_approved: false, approved: false })
+        .eq("id", driverId);
+      if (profErr && profErr.code !== "PGRST205") {
+        console.warn("Aviso ao sincronizar profile do motorista:", profErr.message);
+      }
+    }
+
     const item = motoristasCache.find((m) => String(m.id) === String(driverId));
     if (item) {
       item.status = "Reprovado";
@@ -3889,15 +4024,6 @@ window.rejectDriver = async function (driverId) {
       item.updated_at = new Date().toISOString();
     }
     localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
-
-    if (supabaseClient) {
-      const { error } = await supabaseClient
-        .from("motoristas")
-        .update({ status: "Reprovado", vehicle_status: "Reprovado", updated_at: new Date().toISOString() })
-        .eq("id", driverId);
-
-      if (error && error.code !== "PGRST205") console.warn("Supabase update status:", error);
-    }
 
     showNotification("Motorista desativado/reprovado com sucesso.", "warning");
     updateMetrics();
@@ -3912,19 +4038,19 @@ window.rejectDriver = async function (driverId) {
 window.deleteDriver = async function (driverId) {
   if (!confirm("Deseja realmente excluir este motorista permanentemente do sistema?")) return;
   try {
-    motoristasCache = motoristasCache.filter(
-      (m) => String(m.id) !== String(driverId),
-    );
-    localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
-
     if (supabaseClient) {
       const { error } = await supabaseClient
         .from("motoristas")
         .delete()
         .eq("id", driverId);
 
-      if (error && error.code !== "PGRST205") console.warn("Supabase delete driver:", error);
+      if (error && error.code !== "PGRST205") throw error;
     }
+
+    motoristasCache = motoristasCache.filter(
+      (m) => String(m.id) !== String(driverId),
+    );
+    localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
 
     showNotification("Motorista excluído com sucesso.", "info");
     updateMetrics();
@@ -4096,7 +4222,7 @@ function setupDriverModal() {
               .from("motoristas")
               .update(payload)
               .eq("id", driverId);
-            if (error && error.code !== "PGRST205") console.warn("Supabase update motorista:", error);
+            if (error && error.code !== "PGRST205") throw error;
           }
 
           const idx = motoristasCache.findIndex((m) => String(m.id) === String(driverId));
@@ -4106,15 +4232,46 @@ function setupDriverModal() {
           localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
           showNotification(`Motorista ${nomeSocial} atualizado com sucesso!`, "success");
         } else {
-          // Inserir novo motorista
-          let newId = "drv-" + Date.now();
+          // Inserir novo motorista com convite por e-mail opcional e ID compatível com Supabase Auth
+          const sendInvite = Boolean(document.getElementById("driver-send-invite")?.checked);
+          let inviteResult = { userId: null, inviteSent: false, reason: null };
+          if (sendInvite && email) {
+            inviteResult = await createIsolatedAuthInvite({
+              email,
+              role: "driver",
+              name: nomeCompleto || nomeSocial,
+              phone: telefone,
+              extraMeta: { nome_social: nomeSocial, categoria_tipo: catTipo },
+            });
+          }
+
+          let newId = inviteResult.userId || generateSafeUUID();
           if (supabaseClient) {
             const { data, error } = await supabaseClient
               .from("motoristas")
-              .insert([{ ...payload, created_at: new Date().toISOString() }])
+              .upsert([{ id: newId, ...payload, created_at: new Date().toISOString() }], { onConflict: "id" })
               .select();
-            if (!error && data && data[0]) {
+            if (error && error.code !== "PGRST205") throw error;
+            if (data && data[0]?.id) {
               newId = data[0].id;
+            }
+
+            if (inviteResult.userId) {
+              await supabaseClient
+                .from("profiles")
+                .upsert({
+                  id: newId,
+                  role: "driver",
+                  name: nomeCompleto || nomeSocial,
+                  nome: nomeSocial,
+                  email: email.toLowerCase(),
+                  phone: telefone,
+                  telefone: telefone,
+                  status: status === "Aprovado" ? "active" : (status === "Reprovado" ? "blocked" : "pending"),
+                  is_approved: status === "Aprovado",
+                  approved: status === "Aprovado",
+                  foto_status: photoStatus,
+                }, { onConflict: "id" });
             }
           }
 
@@ -4125,7 +4282,12 @@ function setupDriverModal() {
           };
           motoristasCache.unshift(newDriverObj);
           localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
-          showNotification(`Motorista ${nomeSocial} cadastrado com sucesso! Categoria: ${isEmpresa ? "Frota Empresa (Apenas Voucher)" : "Particular (Voucher + Particular)"}`, "success");
+          showNotification(
+            inviteResult.inviteSent
+              ? `Motorista ${nomeSocial} cadastrado e convite de definição de senha enviado para ${email}!`
+              : `Motorista ${nomeSocial} cadastrado com sucesso! Categoria: ${isEmpresa ? "Frota Empresa (Apenas Voucher)" : "Particular (Voucher + Particular)"}`,
+            "success"
+          );
         }
 
         closeModal();
@@ -6209,13 +6371,16 @@ function renderDispatchBoard() {
   container.innerHTML = filtered
     .map((r) => {
       const isSearching = ["SEARCHING", "PENDENTE"].includes(r.status);
-      const isAssigned = ["ACCEPTED", "ACEITA", "ASSIGNED", "ARRIVED"].includes(r.status);
-      const isInProgress = ["IN_PROGRESS", "EM_ANDAMENTO"].includes(r.status);
+      const isArrived = r.status === "ARRIVED" || r.status === "CHEGOU" || r.status === "NO_LOCAL";
+      const isAssigned = ["ACCEPTED", "ACEITA", "ASSIGNED"].includes(r.status);
+      const isInProgress = ["IN_PROGRESS", "EM_ANDAMENTO", "EM_VIAGEM"].includes(r.status);
       const isScheduled = Boolean(r.scheduled_for);
 
       let statusBadgeHtml = "";
       if (isSearching) {
         statusBadgeHtml = `<span class="status-badge pending" style="animation: pulseBadge 1.8s infinite;"><i class="fas fa-spinner fa-spin"></i> EM BUSCA</span>`;
+      } else if (isArrived) {
+        statusBadgeHtml = `<span class="status-badge" style="background:#fef3c7; color:#92400e; border:1px solid #fde68a;"><i class="fas fa-map-pin"></i> NO LOCAL DE EMBARQUE</span>`;
       } else if (isScheduled && isAssigned) {
         statusBadgeHtml = `<span class="status-badge" style="background:#eef2ff; color:#4338ca; border:1px solid #c7d2fe;"><i class="fas fa-calendar-check"></i> AGENDADA (${new Date(r.scheduled_for).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })})</span>`;
       } else if (isAssigned) {
@@ -6881,6 +7046,32 @@ async function openNewDispatchModal() {
  * Utiliza admin_create_and_dispatch_ride_atomic quando um motorista é pré-selecionado,
  * garantindo lock pessimista e validação de conflitos sem inserção desprotegida.
  */
+async function geocodeAdminAddressOrDefault(addressText, fallbackCoords) {
+  try {
+    const clean = String(addressText || "").trim();
+    if (!clean) return fallbackCoords;
+    const query = clean.toLowerCase().includes("manaus") ? clean : `${clean}, Manaus - AM, Brasil`;
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=br&q=${encodeURIComponent(query)}`,
+      { signal: controller ? controller.signal : undefined }
+    );
+    if (timer) clearTimeout(timer);
+    if (res && res.ok) {
+      const items = await res.json();
+      if (Array.isArray(items) && items[0]) {
+        const lat = parseFloat(items[0].lat);
+        const lng = parseFloat(items[0].lon);
+        if (!Number.isNaN(lat) && !Number.isNaN(lng)) {
+          return { lat, lng };
+        }
+      }
+    }
+  } catch (_) {}
+  return fallbackCoords;
+}
+
 async function submitNewDispatchRide() {
   const passengerId = document.getElementById("new-ride-passenger-select")?.value;
   const paymentMethod = document.getElementById("new-ride-payment-method")?.value || "Voucher Corporativo";
@@ -6913,6 +7104,14 @@ async function submitNewDispatchRide() {
       throw new Error("Cliente Supabase não inicializado ou sem suporte a chamadas RPC.");
     }
 
+    const [pickupCoords, dropoffCoords] = await Promise.all([
+      geocodeAdminAddressOrDefault(origin, MANAUS_CENTER_COORDS),
+      geocodeAdminAddressOrDefault(destination, {
+        lat: MANAUS_CENTER_COORDS.lat + 0.04,
+        lng: MANAUS_CENTER_COORDS.lng + 0.04,
+      }),
+    ]);
+
     const { data: rpcData, error: rpcErr } = await supabaseClient.rpc("admin_create_and_dispatch_ride_atomic", {
       p_passenger_id: passengerId,
       p_pickup_address: origin,
@@ -6923,10 +7122,10 @@ async function submitNewDispatchRide() {
       p_driver_id: preSelectedDriverId,
       p_dispatch_mode: dispatchMode,
       p_scheduled_for: scheduledFor,
-      p_pickup_lat: MANAUS_CENTER_COORDS.lat,
-      p_pickup_lng: MANAUS_CENTER_COORDS.lng,
-      p_dropoff_lat: MANAUS_CENTER_COORDS.lat + 0.04,
-      p_dropoff_lng: MANAUS_CENTER_COORDS.lng + 0.04,
+      p_pickup_lat: pickupCoords.lat,
+      p_pickup_lng: pickupCoords.lng,
+      p_dropoff_lat: dropoffCoords.lat,
+      p_dropoff_lng: dropoffCoords.lng,
     });
 
     if (rpcErr) {
