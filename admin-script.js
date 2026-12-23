@@ -234,6 +234,12 @@ function displayAdminPhoto(img) {
     if (!current()) return;
     try {
       let path;
+      // Base64 images are still used by legacy registrations and Admin forms.
+      // Keep them renderable while keeping arbitrary data URLs out of the DOM.
+      if (/^data:image\/(?:png|jpe?g|webp|gif|avif);base64,/i.test(ref)) {
+        img.src = ref;
+        return;
+      }
       if (ref.startsWith("storage://avatars/")) {
         path = ref.slice("storage://avatars/".length);
       } else {
