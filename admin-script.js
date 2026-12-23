@@ -2107,10 +2107,13 @@ async function saveRegistration(target, id, changes, profile = null, options = {
       "REGISTRATION_NOT_CONFIRMED", "STALE_REQUEST", "REQUEST_FAILED"].includes(error.message)
       ? error.message : ({ "23505": "valor duplicado", "23502": "campo obrigatório",
         "22P02": "tipo inválido", "42703": "coluna inexistente", "42501": "acesso negado" }[code] || "registro não confirmado");
+    const safeReason = ({ "23503": "referencia invalida", "23514": "constraint rejeitou os dados",
+      "PGRST202": "funcao ou assinatura ausente no cache PostgREST",
+      "PGRST204": "coluna ausente no cache PostgREST", "PGRST116": "resultado divergente" }[code] || reason);
     // Preserve only PostgREST's bounded status and a known-safe SQLSTATE/message.
     // Never surface response bodies, hints, details, request values or headers.
     const httpStatus = Number.isInteger(error.status) ? error.status : null;
-    throw new Error('RPC v17' + (httpStatus ? ' HTTP ' + httpStatus : '') + ' (' + code + ') ' + reason);
+    throw new Error('RPC v17' + (httpStatus ? ' HTTP ' + httpStatus : '') + ' (' + code + ') ' + safeReason);
   }
   if (error || data?.record?.id !== id || (options.review && data.request?.status !== options.review.status)
       || (options.request && (!data.request?.id || data.request.status !== "Pendente"))) {
