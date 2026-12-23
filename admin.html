@@ -636,6 +636,7 @@
                         </div>
 
                         <!-- Grid de Cards de Corridas para Despacho -->
+                        <p id="dispatch-health" role="status" style="font-size:12px; margin:0 0 10px;"></p>
                         <div id="dispatch-board-container" class="dispatch-cards-grid">
                             <p class="loading-state">Carregando central de despacho...</p>
                         </div>
@@ -1181,10 +1182,16 @@
                     <input type="text" id="dispatch-driver-search" placeholder="Filtrar por nome, veículo ou placa..." style="padding:6px 10px; font-size:11.5px; border-radius:6px; border:1px solid var(--line); min-width:220px;">
                 </div>
 
+                <div id="dispatch-pick-map" class="hidden" role="group" aria-label="Mapa do embarque e dos motoristas elegíveis" style="height:220px; border:1px solid var(--line); border-radius:8px; margin-bottom:8px; z-index:1;"></div>
                 <div id="dispatch-drivers-list" style="max-height:280px; overflow-y:auto; border:1px solid var(--line); border-radius:8px; padding:8px;">
                     <p class="loading-state">Calculando distâncias e localizações dos motoristas...</p>
                 </div>
             </div>
+
+            <details style="margin-bottom:12px; font-size:12px;">
+                <summary style="cursor:pointer; font-weight:700;">Histórico do despacho</summary>
+                <div id="dispatch-history" style="padding:8px 0; line-height:1.7;"></div>
+            </details>
 
             <!-- Mensagem de Feedback do Modal -->
             <div id="dispatch-assign-feedback" class="feedback-msg" style="margin-bottom:12px;" aria-live="polite"></div>
@@ -1757,7 +1764,7 @@
     <!-- Leaflet Map JS (Livre e sem chaves de API pagas) -->
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
     <!-- Script exclusivo do admin -->
-    <script src="admin-script.js?v=fotosglobal02"></script>
+    <script src="admin-script.js?v=despacho0205"></script>
 </body>
 
 </html>

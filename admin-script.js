@@ -109,7 +109,7 @@ function setupRealtimeSubscriptions() {
         { event: "*", schema: "public", table: "rides" },
         () => {
           loadDispatchRides();
-          loadCorridas();
+          loadCorridasReports();
         }
       )
       .on(
@@ -117,7 +117,7 @@ function setupRealtimeSubscriptions() {
         { event: "*", schema: "public", table: "corridas" },
         () => {
           loadDispatchRides();
-          loadCorridas();
+          loadCorridasReports();
         }
       );
 
@@ -6351,18 +6351,67 @@ async function loadDispatchRides() {
   updateDispatchMetrics();
   renderDispatchBoard();
   initOrUpdateDispatchMap();
+  loadDispatchHealth().catch(() => {});
 }
 
 /**
  * Atualiza os 4 contadores de KPIs da Central de Despacho
  */
+function isPendingAssignment(r) {
+  return r.status === "SEARCHING" && Boolean(r.driver_id) && r.dispatch_status === "ASSIGNED_PENDING_CONFIRMATION";
+}
+
+// Expiração automática (pg_cron): avisa quando a rotina parou, falhou ou há reserva vencida sem devolução.
+async function loadDispatchHealth() {
+  const el = document.getElementById("dispatch-health");
+  if (!el || !supabaseClient) return;
+  const { data, error } = await supabaseClient.rpc("admin_dispatch_health");
+  const late = !(Date.now() - Date.parse(data?.last_success) < 10 * 60000);
+  const ok = !error && data && data.active === true && !late && !data.overdue && !data.failures_24h;
+  el.style.color = ok ? "var(--ink-soft)" : "#b91c1c";
+  el.textContent = error || !data
+    ? "Expiração automática: estado não confirmado."
+    : ok
+      ? `Expiração automática ativa. Última execução às ${new Date(data.last_success).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}.`
+      : `Atenção na expiração automática: ${[
+          data.active !== true && "rotina desativada",
+          late && "sem execução recente",
+          data.failures_24h && `${data.failures_24h} falha(s) em 24 h`,
+          data.overdue && `${data.overdue} reserva(s) vencida(s)`,
+        ].filter(Boolean).join(", ")}.`;
+}
+
+const DISPATCH_EVENT_LABELS = {
+  ASSIGNED: "Atribuída", REASSIGNED: "Reatribuída", CONFIRMED: "Confirmada", ACCEPTED: "Aceita pelo motorista",
+  REJECTED: "Recusada pelo motorista", EXPIRED: "Expirou sem resposta", CANCELLED: "Cancelada", RESCHEDULED: "Horário alterado",
+};
+
+async function loadDispatchHistory(rideId) {
+  const el = document.getElementById("dispatch-history");
+  if (!el || !supabaseClient) return;
+  el.textContent = "Carregando histórico...";
+  const { data, error } = await supabaseClient.from("ride_dispatch_events")
+    .select("event,driver_id,previous_driver_id,reason,created_at").eq("ride_id", rideId).order("id");
+  if (selectedDispatchRideId !== rideId) return;
+  if (error) { el.textContent = "Histórico indisponível."; return; }
+  const name = (id) => {
+    const d = motoristasCache.find((m) => m.id === id);
+    return d ? d.nome_social || d.nome || d.nome_completo || "Motorista" : "";
+  };
+  el.innerHTML = data.length
+    ? data.map((e) => `<div>${new Date(e.created_at).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}: <strong>${DISPATCH_EVENT_LABELS[e.event] || escapeHTML(e.event)}</strong>${
+        name(e.driver_id || e.previous_driver_id) ? ` (${escapeHTML(name(e.driver_id || e.previous_driver_id))})` : ""}${
+        e.reason ? `. Motivo: ${escapeHTML(e.reason)}` : ""}</div>`).join("")
+    : "Nenhuma movimentação registrada desde 23/12/2026.";
+}
+
 function updateDispatchMetrics() {
   const searchingCount = dispatchRidesCache.filter((r) =>
-    ["SEARCHING", "PENDENTE"].includes(r.status)
+    ["SEARCHING", "PENDENTE"].includes(r.status) && !isPendingAssignment(r)
   ).length;
 
   const assignedCount = dispatchRidesCache.filter((r) =>
-    ["ACCEPTED", "ACEITA", "ASSIGNED", "ARRIVED"].includes(r.status)
+    ["ACCEPTED", "ACEITA", "ASSIGNED", "ARRIVED"].includes(r.status) || isPendingAssignment(r)
   ).length;
 
   const activeCount = dispatchRidesCache.filter((r) =>
@@ -6384,7 +6433,7 @@ function updateDispatchMetrics() {
   if (kpiActive) kpiActive.textContent = String(activeCount);
   if (kpiScheduled) kpiScheduled.textContent = String(scheduledCount);
 
-  const totalActiveOps = searchingCount + assignedCount + activeCount + scheduledCount;
+  const totalActiveOps = searchingCount + assignedCount + activeCount;
   if (navBadge) {
     navBadge.textContent = String(totalActiveOps);
     navBadge.style.display = totalActiveOps > 0 ? "inline-block" : "none";
@@ -6406,13 +6455,13 @@ function renderDispatchBoard() {
       (r) =>
         ["SEARCHING", "PENDENTE", "ACCEPTED", "ACEITA", "ASSIGNED", "ARRIVED", "IN_PROGRESS", "EM_ANDAMENTO"].includes(
           r.status
-        ) || r.scheduled_for != null
+        )
     );
   } else if (currentDispatchStatus === "SEARCHING") {
-    filtered = filtered.filter((r) => ["SEARCHING", "PENDENTE"].includes(r.status));
+    filtered = filtered.filter((r) => ["SEARCHING", "PENDENTE"].includes(r.status) && !isPendingAssignment(r));
   } else if (currentDispatchStatus === "ASSIGNED") {
     filtered = filtered.filter((r) =>
-      ["ACCEPTED", "ACEITA", "ASSIGNED", "ARRIVED"].includes(r.status)
+      ["ACCEPTED", "ACEITA", "ASSIGNED", "ARRIVED"].includes(r.status) || isPendingAssignment(r)
     );
   } else if (currentDispatchStatus === "SCHEDULED") {
     filtered = filtered.filter((r) => r.scheduled_for != null);
@@ -6449,14 +6498,24 @@ function renderDispatchBoard() {
 
   container.innerHTML = filtered
     .map((r) => {
-      const isSearching = ["SEARCHING", "PENDENTE"].includes(r.status);
+      const isPending = isPendingAssignment(r);
+      const isSearching = ["SEARCHING", "PENDENTE"].includes(r.status) && !isPending;
+      const isTerminal = ["COMPLETED", "FINALIZADA", "CANCELLED", "CANCELADA"].includes(r.status);
       const isArrived = r.status === "ARRIVED" || r.status === "CHEGOU" || r.status === "NO_LOCAL";
       const isAssigned = ["ACCEPTED", "ACEITA", "ASSIGNED"].includes(r.status);
       const isInProgress = ["IN_PROGRESS", "EM_ANDAMENTO", "EM_VIAGEM"].includes(r.status);
       const isScheduled = Boolean(r.scheduled_for);
 
       let statusBadgeHtml = "";
-      if (isSearching) {
+      if (isPending) {
+        statusBadgeHtml = `<span class="status-badge pending"><i class="fas fa-hourglass-half"></i> AGUARDANDO MOTORISTA</span>`;
+      } else if (isSearching && r.dispatch_status === "EXPIRED") {
+        statusBadgeHtml = `<span class="status-badge" style="background:#fee2e2; color:#991b1b; border:1px solid #fecaca;"><i class="fas fa-clock-rotate-left"></i> SEM RESPOSTA: REDESPACHAR</span>`;
+      } else if (isSearching && r.dispatch_status === "REJECTED_BY_DRIVER") {
+        statusBadgeHtml = `<span class="status-badge" style="background:#fee2e2; color:#991b1b; border:1px solid #fecaca;"><i class="fas fa-user-xmark"></i> RECUSADA: REDESPACHAR</span>`;
+      } else if (isSearching && Date.parse(r.scheduled_for) > Date.now() + 600000) {
+        statusBadgeHtml = `<span class="status-badge" style="background:#eef2ff; color:#4338ca; border:1px solid #c7d2fe;"><i class="fas fa-calendar"></i> AGENDADA SEM MOTORISTA</span>`;
+      } else if (isSearching) {
         statusBadgeHtml = `<span class="status-badge pending" style="animation: pulseBadge 1.8s infinite;"><i class="fas fa-spinner fa-spin"></i> EM BUSCA</span>`;
       } else if (isArrived) {
         statusBadgeHtml = `<span class="status-badge" style="background:#fef3c7; color:#92400e; border:1px solid #fde68a;"><i class="fas fa-map-pin"></i> NO LOCAL DE EMBARQUE</span>`;
@@ -6483,7 +6542,7 @@ function renderDispatchBoard() {
           <span style="font-size:10px; background:#dcfce7; color:#15803d; font-weight:800; padding:2px 6px; border-radius:4px; text-transform:uppercase;">${escapeHTML(r.dispatch_mode || "Manual")}</span>
         </div>
       `
-        : `
+        : isTerminal ? "" : `
         <div class="driver-unassigned-box">
           <span><i class="fas fa-triangle-exclamation"></i> Nenhum motorista atribuído</span>
           <button type="button" class="btn btn-primary btn-assign-trigger" data-ride-id="${r.id}" style="padding:4px 10px; font-size:11px; width:auto;">
@@ -6548,7 +6607,7 @@ function renderDispatchBoard() {
                 <i class="fas fa-bolt" style="color:var(--amber);"></i> Auto
               </button>
             `
-                : `
+                : isTerminal || isArrived || isInProgress ? "" : `
               <button type="button" class="btn btn-secondary btn-reassign-trigger" data-ride-id="${r.id}" style="flex:1; padding:7px 10px; font-size:11.5px; justify-content:center;">
                 <i class="fas fa-arrows-rotate"></i> Reatribuir / Trocar
               </button>
@@ -6728,7 +6787,7 @@ function openDispatchAssignModal(rideId, initialMode = "MANUAL") {
   if (!ride) return;
 
   selectedDispatchRideId = rideId;
-  selectedDriverIdForDispatch = ride.driver_id || null;
+  selectedDriverIdForDispatch = null;
   currentDispatchMode = initialMode;
 
   const modal = document.getElementById("dispatch-assign-modal");
@@ -6748,7 +6807,7 @@ function openDispatchAssignModal(rideId, initialMode = "MANUAL") {
   if (feedbackElem) feedbackElem.innerHTML = "";
 
   // Se a corrida já possui motorista, exige justificativa de reatribuição para auditoria
-  if (ride.driver_id && !["SEARCHING", "PENDENTE"].includes(ride.status)) {
+  if (ride.driver_id) {
     reasonWrap?.classList.remove("hidden");
     if (reasonInput) reasonInput.value = "";
   } else {
@@ -6799,10 +6858,61 @@ function openDispatchAssignModal(rideId, initialMode = "MANUAL") {
     };
   }
   renderDriversInDispatchModal(ride);
+  loadDispatchHistory(rideId).catch(() => {});
 
   if (initialMode === "AUTO") {
     autoSelectClosestDriver();
   }
+
+  // A lista abre com o cache e é refeita com posições e disponibilidade atuais.
+  Promise.resolve(loadMotoristas()).then(() => {
+    if (selectedDispatchRideId !== rideId || modal?.classList.contains("hidden")) return;
+    renderDriversInDispatchModal({ ...ride, scheduled_for: schedule?.value || ride.scheduled_for });
+    if (!selectedDriverIdForDispatch && currentDispatchMode === "AUTO") autoSelectClosestDriver();
+  }).catch(() => {});
+}
+
+let dispatchPickMap = null;
+let dispatchPickLayer = null;
+
+/** Mapa do modal: embarque e motoristas elegíveis. Clicar no marcador seleciona o motorista. */
+function renderDispatchPickMap(ride, drivers) {
+  const el = document.getElementById("dispatch-pick-map");
+  if (!el || typeof L === "undefined") return;
+  const points = [];
+  const located = drivers.filter((d) => d.computedDistance != null);
+  const visible = validPosition(ride.pickup_lat, ride.pickup_lng);
+  el.classList.toggle("hidden", !visible);
+  if (!visible) return;
+  if (!dispatchPickMap) {
+    dispatchPickMap = L.map(el);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    }).addTo(dispatchPickMap);
+    dispatchPickLayer = L.layerGroup().addTo(dispatchPickMap);
+  }
+  dispatchPickLayer.clearLayers();
+  const pin = (color, text) => L.divIcon({ className: "", iconSize: [28, 28], iconAnchor: [14, 14],
+    html: `<div style="background:${color};color:#fff;width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;border:2px solid #fff;font-weight:800;font-size:12px;box-shadow:0 2px 6px rgba(0,0,0,.3)">${text}</div>` });
+  const pickup = [Number(ride.pickup_lat), Number(ride.pickup_lng)];
+  points.push(pickup);
+  L.marker(pickup, { icon: pin("#b45309", "E"), alt: "Embarque" }).bindTooltip("Embarque").addTo(dispatchPickLayer);
+  located.forEach((d, i) => {
+    const at = [Number(d.latitude), Number(d.longitude)];
+    points.push(at);
+    L.marker(at, { icon: pin("#047857", i + 1), alt: `Motorista ${i + 1}` })
+      .bindTooltip(`${i + 1}. ${escapeHTML(d.nome_social || d.nome || d.nome_completo || "Motorista")}: ${d.computedDistance.toFixed(1)} km`)
+      .on("click", () => {
+        const item = document.querySelector(`#dispatch-drivers-list .driver-select-item[data-driver-id="${d.id}"]`);
+        item?.click();
+        item?.scrollIntoView({ block: "nearest" });
+      }).addTo(dispatchPickLayer);
+  });
+  setTimeout(() => {
+    dispatchPickMap.invalidateSize();
+    if (points.length > 1) dispatchPickMap.fitBounds(points, { padding: [30, 30], maxZoom: 15 });
+    else dispatchPickMap.setView(pickup, 14);
+  }, 60);
 }
 
 /**
@@ -6816,6 +6926,7 @@ function renderDriversInDispatchModal(ride) {
   const pickupLat = ride.pickup_lat;
   const pickupLng = ride.pickup_lng;
   const eligibleDrivers = getEligibleDriversForRide(ride)
+    .filter((d) => d.id !== ride.driver_id)
     .map((d) => {
       const age = Date.now() - Date.parse(d.last_location_at);
       const dist = validPosition(pickupLat, pickupLng) && validPosition(d.latitude, d.longitude) && age >= 0 && age <= 600000
@@ -6831,7 +6942,7 @@ function renderDriversInDispatchModal(ride) {
           isStale = true;
           lastUpdatedStr = `Atualizado há ${diffMins} min`;
         } else {
-          lastUpdatedStr = `Atualizado há ${diffMins <= 0 ? 1 : diffMins} min`;
+          lastUpdatedStr = `Posição das ${new Date(d.last_location_at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
         }
       }
 
@@ -6860,20 +6971,23 @@ function renderDriversInDispatchModal(ride) {
     if (!a.isOnline && b.isOnline) return 1;
     return (a.nome || "").localeCompare(b.nome || "");
   });
+  if (!eligibleDrivers.some((d) => d.id === selectedDriverIdForDispatch)) selectedDriverIdForDispatch = null;
+  renderDispatchPickMap(ride, eligibleDrivers);
 
   if (eligibleDrivers.length === 0) {
     listContainer.innerHTML = `
       <div style="text-align:center; padding:20px; color:var(--ink-soft); font-size:12px;">
         <i class="fas fa-id-card" style="font-size:20px; color:var(--amber); margin-bottom:6px; display:block;"></i>
-        Nenhum motorista homologado com status "Aprovado" no momento.
+        Nenhum motorista disponível para esta corrida agora. Para embarque imediato é preciso estar online, livre, com GPS dos últimos 10 minutos e habilitado para o pagamento.
       </div>
     `;
     return;
   }
 
   listContainer.innerHTML = eligibleDrivers
-    .map((d) => {
+    .map((d, index) => {
       const isSelected = selectedDriverIdForDispatch === d.id;
+      const category = resolveDriverOperationalType(d) === "empresa" ? "Empresa (só Voucher)" : "Particular (PIX e Voucher)";
       const driverName = d.nome_social || d.nome || d.nome_completo || "Motorista SR";
       const vehicleDesc = `${d.marca_veiculo || ""} ${d.modelo_veiculo || "Veículo"} • Placa: ${d.placa_veiculo || "—"}`;
 
@@ -6903,9 +7017,9 @@ function renderDriversInDispatchModal(ride) {
       return `
         <div class="driver-select-item ${isSelected ? "selected" : ""}" data-driver-id="${d.id}" data-driver-name="${escapeHTML(driverName).toLowerCase()}" data-driver-plate="${escapeHTML(d.placa_veiculo || "").toLowerCase()}">
           <div style="display:flex; align-items:center; gap:10px;">
-            <input type="radio" name="selected_dispatch_driver" value="${d.id}" ${isSelected ? "checked" : ""} style="cursor:pointer;">
-            <div style="width:34px; height:34px; border-radius:50%; background:var(--brand-soft, #e2e8f0); color:var(--brand, #0f172a); display:flex; align-items:center; justify-content:center; font-weight:700; font-size:13px;">
-              ${driverName.slice(0, 2).toUpperCase()}
+            <input type="radio" name="selected_dispatch_driver" value="${d.id}" ${isSelected ? "checked" : ""} style="cursor:pointer; width:18px; height:18px; flex:none; margin:0;">
+            <div style="flex:none; width:34px; height:34px; border-radius:50%; background:var(--brand-soft, #e2e8f0); color:var(--brand, #0f172a); display:flex; align-items:center; justify-content:center; font-weight:700; font-size:13px;">
+              ${d.computedDistance != null ? index + 1 : escapeHTML(driverName.slice(0, 2).toUpperCase())}
             </div>
             <div>
               <div style="display:flex; align-items:center; gap:6px;">
@@ -6914,7 +7028,7 @@ function renderDriversInDispatchModal(ride) {
                   ${d.isOnline ? "● ONLINE" : "○ OFFLINE"}
                 </span>
               </div>
-              <span style="font-size:11px; color:var(--ink-soft); display:block;">${escapeHTML(vehicleDesc)}</span>
+              <span style="font-size:11px; color:var(--ink-soft); display:block;">${escapeHTML(vehicleDesc)} • ${category}</span>
               <div style="display:flex; gap:8px; align-items:center; margin-top:2px;">
                 ${distanceBadge}
                 ${stalenessBadge}
@@ -6983,7 +7097,8 @@ async function confirmDispatchAssignment() {
   const ride = dispatchRidesCache.find((r) => String(r.id) === String(selectedDispatchRideId));
   if (!ride) return;
 
-  const isReassignment = Boolean(ride.driver_id && !["SEARCHING", "PENDENTE"].includes(ride.status));
+  // Reserva pendente também tem titular: a troca passa pela reatribuição, com justificativa.
+  const isReassignment = Boolean(ride.driver_id);
   const reason = (document.getElementById("dispatch-reassign-reason")?.value || "").trim();
   const scheduleTimeVal = document.getElementById("dispatch-schedule-datetime")?.value;
 
@@ -7030,7 +7145,8 @@ async function confirmDispatchAssignment() {
         p_ride_id: selectedDispatchRideId,
         p_driver_id: selectedDriverIdForDispatch,
         p_dispatch_mode: currentDispatchMode,
-        p_scheduled_for: scheduledFor,
+        // Só envia horário quando foi alterado: o banco mantém o atual e recusa horário passado.
+        p_scheduled_for: currentDispatchMode === "SCHEDULED" && scheduleTimeVal ? scheduledFor : null,
       });
     }
 
