@@ -92,13 +92,6 @@ function setupRealtimeSubscriptions() {
       )
       .on(
         "postgres_changes",
-        { event: "*", schema: "public", table: "profiles" },
-        () => {
-          loadPassageiros();
-        }
-      )
-      .on(
-        "postgres_changes",
         { event: "*", schema: "public", table: "motoristas" },
         () => {
           loadMotoristas();
@@ -153,6 +146,15 @@ function setupRealtimeSubscriptions() {
     }
 
     supabaseClient.channel("admin-realtime-sync").subscribe();
+
+    // Garante a fila atualizada mesmo se o Realtime cair. Não interrompe uma inspeção aberta.
+    const refreshPhotoQueue = async () => {
+      if (document.visibilityState !== "visible" || currentAdminRole === "none" ||
+          document.querySelector("#photo-preview-modal:not(.hidden), #passenger-modal:not(.hidden), #driver-modal:not(.hidden)")) return;
+      const { data } = await supabaseClient.auth.getSession();
+      if (data?.session) await Promise.all([loadSolicitacoes(), loadPassageiros()]);
+    };
+    setInterval(refreshPhotoQueue, 60000);
   } catch (err) {
     console.warn("Aviso ao inicializar Realtime sync:", err);
   }
@@ -287,6 +289,32 @@ function getAvatarUrl(item) {
   return null;
 }
 
+// Somente objetos versionados do Storage podem receber uma nova aprovação.
+function isVersionedPhoto(url) {
+  return /^(storage:\/\/avatars\/|https:\/\/api\.srlogisticatrasporte\.com\.br\/storage\/v1\/object\/public\/avatars\/)[0-9a-f-]{36}\/(passenger|driver)_[a-f0-9]{64}\.(jpg|png|webp)$/.test(url || "");
+}
+
+// Contas de homologação usam o domínio reservado .invalid e ficam fora da operação comercial.
+const showHomologation = new URLSearchParams(location.search).get("homologacao") === "1";
+const homologationIds = new Set();
+function isOperationalRecord(row) {
+  if (showHomologation || !/\.invalid$/i.test(String(row?.email || "").trim())) return true;
+  homologationIds.add(String(row.id));
+  solicitacoesCache = solicitacoesCache.filter(s => String(s.usuario_id) !== String(row.id));
+  return false;
+}
+
+const PHOTO_ERRORS = {
+  ADMIN_REQUIRED: "Sessão sem permissão administrativa. Entre novamente.",
+  UNVERSIONED_PHOTO: "Esta foto é de um formato antigo. Peça um novo envio pelo aplicativo.",
+  PHOTO_OBJECT_UNAVAILABLE: "O arquivo não existe mais no Storage. Peça um novo envio.",
+  STALE_PHOTO: "A foto mudou depois que a tela foi aberta. Atualize a lista e analise novamente.",
+  STALE_REQUEST: "Esta solicitação já foi processada. Atualize a lista.",
+  AMBIGUOUS_REQUEST: "Há mais de uma solicitação para a mesma foto. Analise pela fila de solicitações.",
+  PHOTO_CONFLICT: "O cadastro tem duas fotos divergentes. Peça um novo envio.",
+  MISSING_OWNER: "O cadastro oficial deste usuário não existe."
+};
+
 function officialPhotoStatus(item) {
   const value = String(item?.foto_status ?? "").trim().toLowerCase();
   if (!getAvatarUrl(item)) return "Sem Foto";
@@ -310,10 +338,7 @@ async function reviewPhoto(target, id, url, approve, reason = null, request = nu
     p_target: target, p_id: id, p_url: url, p_approve: approve,
     p_reason: reason, p_request: request == null ? null : String(request)
   });
-  if (error?.message === "UNVERSIONED_PHOTO") {
-    throw new Error("Peça um novo envio pelo aplicativo para identificar a versão da foto.");
-  }
-  if (error?.message === "PHOTO_OBJECT_UNAVAILABLE") throw new Error("Arquivo indisponível no Storage.");
+  if (PHOTO_ERRORS[error?.message]) throw new Error(PHOTO_ERRORS[error.message]);
   if (error || data?.record?.id !== id ||
       (request != null && (String(data.request?.id) !== String(request) ||
        data.request.status !== (approve ? "Aprovado" : "Rejeitado")))) {
@@ -439,6 +464,11 @@ window.openPhotoPreview = function (id, type, name, role, photoUrl, photoStatus,
       button.title = hasSubmission ? "" : "Não há foto submetida para analisar";
     }
   }
+  const approveButton = document.getElementById("btn-approve-photo");
+  if (approveButton && hasSubmission && (photoStatus === "Aprovada" || !isVersionedPhoto(photoUrl))) {
+    approveButton.disabled = true;
+    approveButton.title = photoStatus === "Aprovada" ? "Esta foto já está aprovada" : PHOTO_ERRORS.UNVERSIONED_PHOTO;
+  }
 
   modal.classList.remove("hidden");
 };
@@ -460,6 +490,32 @@ window.analyzeDriverPhoto = function(id) {
   openPhotoPreview(m.id, "driver", m.nome_social || m.nome || "Motorista",
     `Motorista (${resolveDriverOperationalType(m) || "modalidade pendente"})`, url, request ? "Pendente" : officialPhotoStatus(m), request?.id || null);
 };
+
+// Regulariza cadastro sem imagem: registra o pedido, que aparece no aplicativo do titular.
+window.requestPhotoUpload = async function(id, type) {
+  const target = type === "driver" ? "motoristas" : "passageiros";
+  if (hasPhotoSubmission(id, type)) return showNotification("Já existe foto para analisar. Atualize a lista.", "warning");
+  const reason = prompt("Mensagem que o usuário verá no aplicativo:", "Envie uma foto nítida do seu rosto para concluir a análise.");
+  if (!reason?.trim()) return;
+  try {
+    await requireConfirmedAdmin();
+    await saveRegistration(target, id, {
+      foto_status: "Pendente", foto_motivo_rejeicao: reason.trim(), updated_at: new Date().toISOString()
+    });
+    await (type === "driver" ? loadMotoristas() : loadPassageiros());
+    showNotification("Pedido de foto registrado. O usuário verá a mensagem no aplicativo.", "success");
+  } catch (err) {
+    showNotification("Erro ao pedir a foto: " + err.message, "error");
+  }
+};
+
+function photoActionHTML(row, type) {
+  const driver = type === "driver";
+  const style = "padding:4px 8px; font-size:11px; min-height:28px; margin-right:4px;";
+  if (hasPhotoSubmission(row.id, type))
+    return `<button class="btn btn-secondary" style="${style}" onclick="${driver ? "analyzeDriverPhoto" : "analyzePassengerPhoto"}('${row.id}')" title="Analisar foto"><i class="fas fa-camera"></i> Analisar Foto</button>`;
+  return `<button class="btn btn-secondary" style="${style}" onclick="requestPhotoUpload('${row.id}', '${type}')" title="${row.foto_motivo_rejeicao ? "Envio já solicitado. Clique para repetir." : "Nenhuma foto submetida"}"><i class="fas fa-paper-plane"></i> ${row.foto_motivo_rejeicao ? "Foto solicitada" : "Solicitar foto"}</button>`;
+}
 
 function hasPhotoSubmission(id, type) {
   const target = type === "driver" ? "motorista" : "passageiro";
@@ -1427,7 +1483,7 @@ async function loadPassageiros() {
         .from("profiles")
         .select("*");
       if (!profError && pData) {
-        profData = pData.filter((p) => p.role !== "driver");
+        profData = pData.filter((p) => p.role !== "driver" && isOperationalRecord(p));
       }
     } catch (errP) {
       console.warn("Aviso ao consultar tabela 'profiles':", errP);
@@ -1438,7 +1494,7 @@ async function loadPassageiros() {
     // Indexa registros da tabela passageiros
     if (passData && Array.isArray(passData)) {
       passData.forEach((p) => {
-        if (!p.id) return;
+        if (!p.id || !isOperationalRecord(p)) return;
         const key = String(p.id);
         passMap.set(key, { ...p, empresaCadastro: p.empresa });
       });
@@ -1516,8 +1572,7 @@ function getInitialPassengersMock() {
 
 // --- MOTORISTAS: CARREGAMENTO & CACHE RESILIENTE ---
 async function loadMotoristas() {
-  motoristasCache = [];
-
+  // A lista atual permanece utilizável durante a consulta.
   try {
     if (!supabaseClient) {
       throw new Error("Supabase indisponivel.");
@@ -1548,7 +1603,7 @@ async function loadMotoristas() {
       throw new Error("Resposta invalida do banco.");
     }
 
-    motoristasCache = data;
+    motoristasCache = data.filter(isOperationalRecord);
 
   } catch (err) {
     motoristasCache = [];
@@ -1865,10 +1920,15 @@ async function loadSolicitacoes() {
     showNotification("Não foi possível consultar as solicitações.", "error");
   }
   if (generation !== solicitacoesGeneration) return;
-  solicitacoesCache = next || [];
+  solicitacoesCache = (next || []).filter(row => !homologationIds.has(String(row.usuario_id)));
   updateMetrics();
   renderOverviewApprovals();
   renderSolicitacoes();
+  // As listas cadastrais mostram fotos pendentes que existem apenas na solicitação.
+  renderPassengerApprovals();
+  renderPassengersBase();
+  renderApprovals();
+  renderDrivers();
   if (container) {
     container.dataset.loadState = next ? "ready" : "error";
     container.dataset.generation = String(generation);
@@ -2999,7 +3059,7 @@ function renderPassengerApprovals() {
         <td style="padding:14px 16px; text-align:right; white-space:nowrap;">
           <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; min-height:28px; margin-right:4px;" onclick="viewPassenger('${p.id}')" title="Visualizar cadastro"><i class="fas fa-eye"></i> Visualizar</button>
           <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; min-height:28px; margin-right:4px;" onclick="editPassenger('${p.id}')" title="Editar cadastro"><i class="fas fa-pen-to-square"></i> Editar</button>
-          ${hasPhotoSubmission(p.id, "passenger") ? `<button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; min-height:28px; margin-right:4px;" onclick="analyzePassengerPhoto('${p.id}')" title="Analisar foto"><i class="fas fa-camera"></i> Analisar Foto</button>` : '<span title="Nenhuma foto submetida">Sem foto</span>'}
+          ${photoActionHTML(p, "passenger")}
           ${
             isPending
               ? `
@@ -3109,10 +3169,10 @@ function renderPassengersBase() {
 
         <div style="border-top:1px solid var(--line); margin-top:14px; padding-top:10px; display:flex; justify-content:space-between; align-items:center;">
           <small style="color:#788b90; font-size:10px;">Origem: ${escapeHtml(p.origem || "App Passageiro")}</small>
-          <div style="display:flex; gap:6px;">
+          <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
             <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="viewPassenger('${p.id}')" title="Visualizar cadastro"><i class="fas fa-eye"></i> Visualizar</button>
             <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="editPassenger('${p.id}')" title="Editar cadastro"><i class="fas fa-pen-to-square"></i> Editar</button>
-            ${hasPhotoSubmission(p.id, "passenger") ? `<button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="analyzePassengerPhoto('${p.id}')" title="Analisar foto"><i class="fas fa-camera"></i> Analisar Foto</button>` : '<span title="Nenhuma foto submetida">Sem foto</span>'}
+            ${photoActionHTML(p, "passenger")}
             <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="togglePassengerVoucher('${p.id}')" title="${p.voucher_habilitado ? 'Revogar Voucher' : 'Liberar Voucher'}"><i class="fas fa-ticket"></i> ${p.voucher_habilitado ? 'Revogar Voucher' : 'Liberar Voucher'}</button>
             <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="rejectPassenger('${p.id}')" title="Suspender / Desativar acesso ao voucher">
               <i class="fas fa-ban" style="color:#be7b20;"></i> Suspender
@@ -3478,8 +3538,7 @@ function setupPassengerModal() {
           if (!Object.keys(changes).length) { showNotification("Nenhuma alteração para salvar.", "info"); closeModal(); return; }
           const { data: profile, error: profileError } = await supabaseClient.from("profiles").select("id,role").eq("id", editId).maybeSingle();
           if (profileError) throw new Error("Falha ao verificar o vínculo do perfil.");
-          if (profile && profile.role !== "passenger") throw new Error("PROFILE_ROLE_MISMATCH");
-          const profilePatch = profile ? {} : null;
+          const profilePatch = profile?.role === "passenger" ? {} : null;
           if (profilePatch) {
             if ("nome" in changes) profilePatch.nome = changes.nome;
             if ("nome_completo" in changes) profilePatch.name = changes.nome_completo;
@@ -3784,9 +3843,7 @@ function renderApprovals() {
       "</span></td>";
     html += '  <td style="padding:10px; text-align:right; white-space:nowrap;">';
 
-    html += hasPhotoSubmission(m.id, "driver")
-      ? '    <button class="btn btn-secondary" style="padding:5px 8px; font-size:11px; min-height:30px; margin-right:4px;" onclick="analyzeDriverPhoto(\'' + m.id + '\')" title="Analisar foto"><i class="fas fa-camera"></i> Analisar Foto</button>'
-      : '    <span style="margin-right:5px;">Sem foto</span>';
+    html += photoActionHTML(m, "driver");
     html += '    <button class="btn btn-secondary" style="padding:5px 8px; font-size:11px; min-height:30px; margin-right:4px;" onclick="viewDriver(\'' + m.id + '\')" title="Visualizar cadastro"><i class="fas fa-eye"></i> Visualizar</button>';
     html +=
       '    <button class="btn btn-secondary" style="padding:5px 8px; font-size:11px; min-height:30px; margin-right:4px;" onclick="openEditDriverModal(\'' +
@@ -3899,8 +3956,8 @@ function renderDrivers() {
 
         <div style="border-top:1px solid var(--line); margin-top:14px; padding-top:10px; display:flex; justify-content:space-between; align-items:center;">
           <small style="color:#788b90; font-size:10px;">Status: <strong style="color:var(--green);">Ativo</strong></small>
-          <div style="display:flex; gap:6px;">
-            ${hasPhotoSubmission(m.id, "driver") ? `<button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="analyzeDriverPhoto('${m.id}')" title="Analisar foto"><i class="fas fa-camera"></i> Analisar Foto</button>` : '<span title="Nenhuma foto submetida">Sem foto</span>'}
+          <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
+            ${photoActionHTML(m, "driver")}
             <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="viewDriver('${m.id}')" title="Visualizar cadastro"><i class="fas fa-eye"></i> Visualizar</button>
             <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="openEditDriverModal('${m.id}')" title="Editar motorista">
               <i class="fas fa-pen-to-square"></i> Editar
@@ -4291,8 +4348,7 @@ function setupDriverModal() {
           if (Object.keys(profile).length) {
             const { data, error } = await supabaseClient.from("profiles").select("id,role").eq("id", driverId).maybeSingle();
             if (error) throw new Error("Falha ao verificar o perfil do motorista.");
-            if (data && data.role !== "driver") throw new Error("PROFILE_ROLE_MISMATCH");
-            if (data) profilePatch = profile;
+            if (data?.role === "driver") profilePatch = profile;
           }
           const saved = await saveRegistration("motoristas", driverId, changes, profilePatch);
           const idx = motoristasCache.findIndex(m => String(m.id) === driverId);
