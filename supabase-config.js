@@ -4,30 +4,33 @@
   const CANONICAL_KEY =
     'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzk2ODM4NjU0LCJleHAiOjE5NTQ1MTg2NTR9.50W60h5hASVUYwYny4xieYA6giugbagORFkYLCG5Ano';
 
-  const SUPABASE_URL =
-    (typeof window !== 'undefined' && (window.SUPABASE_URL || window.NEXT_PUBLIC_SUPABASE_URL)) ||
-    CANONICAL_URL;
-
-  const SUPABASE_KEY =
-    (typeof window !== 'undefined' &&
-      (window.SUPABASE_ANON_KEY || window.NEXT_PUBLIC_SUPABASE_ANON_KEY || window.SUPABASE_KEY)) ||
-    CANONICAL_KEY;
+  const origin = window.location.origin;
+  const local = ['http://localhost:3410', 'http://127.0.0.1:3410', 'http://localhost:3420'].includes(origin);
+  const official = ['https://srlogisticatrasporte.com.br', 'https://www.srlogisticatrasporte.com.br'].includes(origin);
+  const SUPABASE_URL = local ? 'http://127.0.0.1:54321' : official ? CANONICAL_URL : '';
+  const SUPABASE_KEY = local ? window.SR_LOCAL_ANON_KEY : official ? CANONICAL_KEY : '';
+  if (!SUPABASE_URL || !SUPABASE_KEY || (local && SUPABASE_KEY === CANONICAL_KEY)) {
+    throw new Error('Origem ou configuração não autorizada para o painel SR.');
+  }
+  if (window.supabaseClient && window.supabaseClient.supabaseUrl !== SUPABASE_URL) {
+    throw new Error('Cliente Supabase de outro ambiente.');
+  }
 
   // Centralização das URLs oficiais e configurações PWA de produção
   const APPS_CONFIG = {
     MOTORISTA: {
       NAME: 'SR Motorista (MobiPro 360)',
       SHORT_NAME: 'SR Motorista',
-      URL: 'https://mobipro-360-mdrg.vercel.app',
-      INSTALL_URL: 'https://mobipro-360-mdrg.vercel.app',
+      URL: local ? 'http://localhost:3411' : 'https://mobipro-360-mdrg.vercel.app',
+      INSTALL_URL: local ? 'http://localhost:3411' : 'https://mobipro-360-mdrg.vercel.app',
       QR_CODE: 'assets/img/qr-motorista.png',
       DESCRIPTION: 'Central operacional e aplicativo oficial dos motoristas parceiros da SR Logística.'
     },
     PASSAGEIRO: {
       NAME: 'SR Logística Passageiro',
       SHORT_NAME: 'SR Passageiro',
-      URL: 'https://srlogistica-passageiro-main.vercel.app',
-      INSTALL_URL: 'https://srlogistica-passageiro-main.vercel.app',
+      URL: local ? 'http://localhost:3412' : 'https://srlogistica-passageiro-main.vercel.app',
+      INSTALL_URL: local ? 'http://localhost:3412' : 'https://srlogistica-passageiro-main.vercel.app',
       QR_CODE: 'assets/img/qr-passageiro.png',
       DESCRIPTION: 'Aplicativo de transporte corporativo, viagens via Voucher e mobilidade sob demanda.'
     }

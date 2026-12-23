@@ -1048,12 +1048,16 @@
                         <input type="text" id="pass-dept" placeholder="Ex: Operações / Logística">
                     </div>
                     <div class="form-group">
-                        <label for="pass-shift">Turno / Matrícula</label>
-                        <input type="text" id="pass-shift" placeholder="Ex: 1º Turno (06h - 15h)">
+                        <label for="pass-registration">Matrícula</label>
+                        <input type="text" id="pass-registration" placeholder="Ex: MAT-12903">
                     </div>
                 </div>
 
                 <div class="form-grid">
+                    <div class="form-group">
+                        <label for="pass-shift">Turno</label>
+                        <input type="text" id="pass-shift" placeholder="Ex: 1º Turno (06h - 15h)">
+                    </div>
                     <div class="form-group">
                         <label for="pass-address">Ponto de Embarque / Endereço</label>
                         <input type="text" id="pass-address" placeholder="Bairro / Rua / Ponto de referência">
@@ -1065,6 +1069,7 @@
                             <option value="Aprovada" selected>Foto Aprovada</option>
                             <option value="Rejeitada">Foto Rejeitada (Solicitar Nova)</option>
                         </select>
+                        <button type="button" class="btn btn-secondary" id="btn-analyze-passenger-photo" onclick="analyzePassengerPhoto(document.getElementById('passenger-modal').dataset.editPassengerId)" style="margin-top:6px; padding:5px 9px; font-size:11px; width:auto;" disabled><i class="fas fa-camera"></i> Analisar Foto</button>
                     </div>
                 </div>
 
@@ -1213,10 +1218,10 @@
                     <div class="form-group" style="margin-bottom:0;">
                         <label for="new-ride-payment-method">Forma de Faturamento *</label>
                         <select id="new-ride-payment-method" required style="padding:8px 10px; font-size:12px;">
-                            <option value="Voucher Corporativo" selected>Voucher Corporativo (Faturado)</option>
-                            <option value="PIX Direto">PIX Direto</option>
+                            <option value="" selected>Selecione o pagamento</option><option value="Voucher Corporativo">Voucher Corporativo (Faturado)</option>
+                            <option value="PIX">PIX (confirmacao manual do motorista)</option>
                             <option value="Dinheiro">Dinheiro</option>
-                            <option value="Cartão">Cartão</option>
+                            <option value="Cartão de Crédito">Cartão de crédito</option><option value="Cartão de Débito">Cartão de débito</option>
                         </select>
                     </div>
                 </div>
@@ -1234,12 +1239,12 @@
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px;">
                     <div class="form-group" style="margin-bottom:0;">
                         <label for="new-ride-fare">Valor Estimado (R$) *</label>
-                        <input type="number" id="new-ride-fare" step="0.50" min="5" value="35.00" required>
+                        <input type="number" id="new-ride-fare" step="0.50" min="5" required>
                     </div>
 
                     <div class="form-group" style="margin-bottom:0;">
                         <label for="new-ride-distance">Distância Estimada (km)</label>
-                        <input type="number" id="new-ride-distance" step="0.1" min="0.5" value="8.5">
+                        <input type="number" id="new-ride-distance" step="0.1" min="0.5" required>
                     </div>
                 </div>
 
@@ -1299,6 +1304,7 @@
                     <div style="flex:1;">
                         <label for="driver-photo-url" style="font-size:11px; font-weight:700; display:block; margin-bottom:4px;">Link / URL da Foto de Perfil (Avatar)</label>
                         <input type="url" id="driver-photo-url" placeholder="https://exemplo.com/foto-motorista.jpg ou Base64" style="padding:7px 10px; font-size:12px;">
+                        <button type="button" class="btn btn-secondary" id="btn-analyze-driver-photo" onclick="analyzeDriverPhoto(document.getElementById('driver-modal-id').value)" style="margin-top:6px; padding:5px 9px; font-size:11px; width:auto;" disabled><i class="fas fa-camera"></i> Analisar Foto</button>
                     </div>
                 </div>
 
@@ -1331,7 +1337,7 @@
                         <option value="empresa">🏢 Frota Corporativa / Empresa (Recebe EXCLUSIVAMENTE Corridas em Voucher)</option>
                     </select>
                     <small id="driver-category-help" style="display:block; margin-top:5px; font-size:11px; color:var(--ink-soft); line-height:1.4;">
-                        ℹ️ <strong>Particular:</strong> pode receber vouchers corporativos faturados E corridas particulares em dinheiro/PIX/cartão.<br>
+                        ℹ️ <strong>Particular:</strong> PIX (80% motorista e 20% empresa) e Voucher conforme elegibilidade (100% motorista).<br>
                         ℹ️ <strong>Empresa:</strong> recebe exclusivamente vouchers corporativos faturados por convênio.
                     </small>
                 </div>
@@ -1514,7 +1520,7 @@
                     <i class="fas fa-check"></i> Aprovar Foto
                 </button>
                 <button type="button" class="btn btn-secondary" id="btn-reject-photo" style="width:auto; color:var(--red); border-color:var(--red);">
-                    <i class="fas fa-ban"></i> Reprovar Foto
+                    <i class="fas fa-ban"></i> Rejeitar Foto
                 </button>
                 <button type="button" class="btn btn-secondary" id="btn-close-photo-view" style="width:auto;">
                     Fechar
@@ -1744,7 +1750,7 @@
     <!-- Leaflet Map JS (Livre e sem chaves de API pagas) -->
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
     <!-- Script exclusivo do admin -->
-    <script src="admin-script.js"></script>
+    <script src="admin-script.js?v=fotos23b"></script>
 </body>
 
 </html>

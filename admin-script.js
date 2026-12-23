@@ -3,35 +3,10 @@
  * Gerenciamento completo de Motoristas, Passageiros e Comunicados
  */
 
-// 1. OBTENÇÃO SEGURA DO CLIENTE SUPABASE COM PRIORIDADE PARA A ANON_KEY DA HOSTINGER
-const CANONICAL_SUPABASE_ANON_KEY =
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzk2ODM4NjU0LCJleHAiOjE5NTQ1MTg2NTR9.50W60h5hASVUYwYny4xieYA6giugbagORFkYLCG5Ano";
-const SUPABASE_URL =
-  (typeof window !== "undefined" && (window.SUPABASE_URL || window.NEXT_PUBLIC_SUPABASE_URL)) ||
-  "https://api.srlogisticatrasporte.com.br";
-const SUPABASE_ANON_KEY =
-  (typeof window !== "undefined" &&
-    (window.SUPABASE_ANON_KEY || window.NEXT_PUBLIC_SUPABASE_ANON_KEY || window.SUPABASE_KEY)) ||
-  CANONICAL_SUPABASE_ANON_KEY;
-
-const supabaseClient =
-  window.supabaseClient ||
-  window._srSupabase ||
-  (typeof window !== "undefined" && window.supabase && SUPABASE_ANON_KEY
-    ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-        auth: {
-          persistSession: true,
-          autoRefreshToken: true,
-          detectSessionInUrl: true,
-          storage: window.localStorage,
-        },
-      })
-    : null);
-
-if (supabaseClient && typeof window !== "undefined") {
-  window.supabaseClient = supabaseClient;
-  window._srSupabase = supabaseClient;
-}
+// Configuração única do site, sem fallback entre ambientes.
+const supabaseClient = window.SR_CONFIG?.SUPABASE_URL &&
+  window.supabaseClient?.supabaseUrl === window.SR_CONFIG.SUPABASE_URL
+  ? window.supabaseClient : null;
 
 // Estado Global
 let currentView = "overview";
@@ -77,6 +52,12 @@ function buildSafeWhatsAppUrlAdmin(phone, message) {
 }
 
 let motoristasCache = [];
+
+try {
+  localStorage.removeItem("sr_motoristas_cache");
+} catch {
+  // Armazenamento local indisponivel.
+}
 let passageirosCache = [];
 let solicitacoesCache = [];
 let empresasCache = [];
@@ -218,23 +199,146 @@ let currentPhotoInspection = {
   status: "Pendente"
 };
 
+document.addEventListener("DOMContentLoaded", () => {
+  for (const id of ["pass-photo-status", "driver-photo-status"]) {
+    const field = document.getElementById(id);
+    if (field) {
+      field.disabled = true;
+      field.value = "Pendente";
+      field.title = "Use a inspeção da foto para decidir.";
+    }
+  }
+});
+
+// Keep the original reference for decisions. Signed URLs belong only to the view.
+const photoLoads = new WeakMap();
+supabaseClient?.auth.onAuthStateChange(event => {
+  if (event !== "SIGNED_OUT") return;
+  document.querySelectorAll("img[data-admin-photo]").forEach(img => {
+    clearTimeout(photoLoads.get(img)?.timer);
+    photoLoads.delete(img);
+    img.removeAttribute("src");
+  });
+});
+function displayAdminPhoto(img) {
+  const ref = img.dataset.adminPhoto;
+  const previous = photoLoads.get(img);
+  if (previous?.ref === ref) return;
+  clearTimeout(previous?.timer);
+  const state = { ref };
+  photoLoads.set(img, state);
+  const current = () => img.isConnected && photoLoads.get(img) === state;
+  img.removeAttribute("src");
+  if (!ref) return;
+  async function resolve() {
+    if (!current()) return;
+    try {
+      let path;
+      if (ref.startsWith("storage://avatars/")) {
+        path = ref.slice("storage://avatars/".length);
+      } else {
+        const url = new URL(ref);
+        const match = url.pathname.match(/^\/storage\/v1\/object\/(?:public|sign)\/avatars\/(.+)$/);
+        if (!match) {
+          if (url.protocol === "https:") img.src = url.href;
+          return;
+        }
+        if (url.origin !== new URL(supabaseClient.supabaseUrl).origin) return;
+        path = decodeURIComponent(match[1]);
+      }
+      if (!path || path.split("/").some(part => !part || part === "." || part === "..")) return;
+      const { data, error } = await supabaseClient.storage.from("avatars").createSignedUrl(path, 120);
+      if (!current()) return;
+      if (error || !data?.signedUrl) throw Error("Photo unavailable");
+      img.src = data.signedUrl;
+      state.timer = setTimeout(resolve, 105000);
+    } catch {
+      if (current()) {
+        img.removeAttribute("src");
+        img.dispatchEvent(new Event("error"));
+      }
+    }
+  }
+  void resolve();
+}
+
+new MutationObserver(records => {
+  for (const record of records) {
+    for (const node of record.addedNodes) {
+      if (node.nodeType !== 1) continue;
+      if (node.matches("img[data-admin-photo]")) displayAdminPhoto(node);
+      node.querySelectorAll("img[data-admin-photo]").forEach(displayAdminPhoto);
+    }
+  }
+}).observe(document.documentElement, { childList: true, subtree: true });
+
 function getAvatarUrl(item) {
   if (!item) return null;
-  const url = (
-    item.foto_url ||
-    item.avatar_url ||
-    item.avatar ||
-    item.foto ||
-    (item.user_metadata && (item.user_metadata.avatar_url || item.user_metadata.avatar || item.user_metadata.foto_url || item.user_metadata.picture)) ||
-    null
-  );
-  if (typeof url === "string" && url.trim().length > 5) {
+  const url = item.foto_url || item.avatar_url;
+  if (typeof url === "string" && url.trim().length > 0) {
     return url.trim();
   }
   return null;
 }
 
-function renderAvatarHTML(item, type = "passenger") {
+function officialPhotoStatus(item) {
+  const value = String(item?.foto_status ?? "").trim().toLowerCase();
+  if (!getAvatarUrl(item)) return "Sem Foto";
+  if (item.foto_url && item.avatar_url && item.foto_url !== item.avatar_url) return "Conflito";
+  if (["aprovada", "aprovado", "approved"].includes(value)) return "Aprovada";
+  if (["reprovado","reprovada","rejeitado","rejeitada","recusado","recusada","rejected","blocked","bloqueado","suspenso","suspended"].includes(value)) return "Rejeitada";
+  return "Pendente";
+}
+
+function photoStatusText(status, pendingText = "Foto Pendente") {
+  if (status === "Aprovada") return "Foto Aprovada";
+  if (status === "Rejeitada") return "Foto Reprovada";
+  if (status === "Sem Foto") return "Sem Foto";
+  if (status === "Conflito") return "Foto em Conflito";
+  return pendingText;
+}
+
+async function reviewPhoto(target, id, url, approve, reason = null, request = null) {
+  if (!url) throw new Error("Foto indisponível para revisão.");
+  const { data, error } = await supabaseClient.rpc("admin_review_photo", {
+    p_target: target, p_id: id, p_url: url, p_approve: approve,
+    p_reason: reason, p_request: request == null ? null : String(request)
+  });
+  if (error?.message === "UNVERSIONED_PHOTO") {
+    throw new Error("Peça um novo envio pelo aplicativo para identificar a versão da foto.");
+  }
+  if (error?.message === "PHOTO_OBJECT_UNAVAILABLE") throw new Error("Arquivo indisponível no Storage.");
+  if (error || data?.record?.id !== id ||
+      (request != null && (String(data.request?.id) !== String(request) ||
+       data.request.status !== (approve ? "Aprovado" : "Rejeitado")))) {
+    throw new Error("Decisão não confirmada. Recarregue a imagem e confira o pedido.");
+  }
+  return data;
+}
+
+async function reviewReplacement(item, approve, reason = null) {
+  const target = item.tipo_usuario === "passageiro" ? "passageiros" : "motoristas";
+  const next = item.dados_novos;
+  await reviewPhoto(target, item.usuario_id, next.foto_url || next.avatar_url, approve, reason, item.id);
+  await Promise.all([loadSolicitacoes(), target === "passageiros" ? loadPassageiros() : loadMotoristas()]);
+  showNotification("Decisão da foto registrada.", "success");
+}
+
+window.analyzeRequestedPhoto = function(requestId) {
+  const request = solicitacoesCache.find(row => String(row.id) === String(requestId));
+  if (!request || request.tipo_alteracao !== "foto" || request.status !== "Pendente")
+    return showNotification("Solicitação de foto indisponível ou já processada.", "warning");
+  const user = request.tipo_usuario === "passageiro"
+    ? passageirosCache.find(row => String(row.id) === String(request.usuario_id))
+    : motoristasCache.find(row => String(row.id) === String(request.usuario_id));
+  const url = request.dados_novos?.foto_url || request.dados_novos?.avatar_url;
+  if (!user || !url) return showNotification("Foto submetida indisponível para análise.", "warning");
+  openPhotoPreview(user.id, request.tipo_usuario === "motorista" ? "driver" : "passenger",
+    user.nome_social || user.nome || request.usuario_nome, request.tipo_usuario,
+    url, "Pendente", request.id);
+};
+
+function renderAvatarHTML(item, type = "passenger", request = null) {
   const photoUrl = getAvatarUrl(item);
   const name =
     item.nome_social ||
@@ -244,21 +348,18 @@ function renderAvatarHTML(item, type = "passenger") {
   const initial = (name || "U").charAt(0).toUpperCase();
   const isDriver = type === "driver";
   const roleLabel = isDriver
-    ? `Motorista (${item.categoria_tipo === "empresa" || item.categoria === "Empresa" ? "Frota Empresa" : "Particular"})`
+    ? `Motorista (${resolveDriverOperationalType(item) || "modalidade pendente"})`
     : `Passageiro (${item.empresa || "SR Convênio"})`;
-  const photoStatus = item.foto_status || (photoUrl ? "Aprovada" : "Pendente");
+  const photoStatus = officialPhotoStatus(item);
   const itemId = item.id || "";
 
   // Escapar para uso em atributos inline onclick
-  const safeName = String(name).replace(/'/g, "\\'");
-  const safeRole = String(roleLabel).replace(/'/g, "\\'");
-  const safeUrl = photoUrl ? String(photoUrl).replace(/'/g, "\\'") : "";
-  const safeStatus = String(photoStatus).replace(/'/g, "\\'");
+  const previewArgs = escapeHtml(JSON.stringify([itemId, type, name, roleLabel, photoUrl || "", photoStatus, request]).slice(1, -1));
 
   if (photoUrl) {
     return `
-      <div class="user-avatar-cell" onclick="openPhotoPreview('${itemId}', '${type}', '${safeName}', '${safeRole}', '${safeUrl}', '${safeStatus}')" title="Clique para inspecionar foto de perfil ampliada">
-        <img src="${escapeHtml(photoUrl)}" class="avatar-img-thumb ${isDriver ? 'driver' : ''}" alt="${escapeHtml(name)}" onerror="this.style.display='none'; this.nextElementSibling.classList.remove('hidden');">
+      <div class="user-avatar-cell" onclick="openPhotoPreview(${previewArgs})" title="Clique para inspecionar foto de perfil ampliada">
+        <img data-admin-photo="${escapeHtml(photoUrl)}" class="avatar-img-thumb ${isDriver ? 'driver' : ''}" alt="${escapeHtml(name)}" onerror="this.style.display='none'; this.nextElementSibling.classList.remove('hidden');">
         <div class="avatar-initials-thumb ${isDriver ? 'driver' : ''} hidden">${initial}</div>
         <div class="avatar-zoom-badge"><i class="fas fa-magnifying-glass"></i></div>
       </div>
@@ -266,19 +367,19 @@ function renderAvatarHTML(item, type = "passenger") {
   }
 
   return `
-    <div class="user-avatar-cell" onclick="openPhotoPreview('${itemId}', '${type}', '${safeName}', '${safeRole}', '', '${safeStatus}')" title="Perfil sem foto carregada (iniciais)">
+    <div class="user-avatar-cell" onclick="openPhotoPreview(${previewArgs})" title="Perfil sem foto carregada (iniciais)">
       <div class="avatar-initials-thumb ${isDriver ? 'driver' : ''}">${initial}</div>
       <div class="avatar-zoom-badge"><i class="fas fa-user"></i></div>
     </div>
   `;
 }
 
-window.openPhotoPreview = function (id, type, name, role, photoUrl, photoStatus) {
+window.openPhotoPreview = function (id, type, name, role, photoUrl, photoStatus, request = null) {
   const modal = document.getElementById("photo-preview-modal");
   if (!modal) return;
 
   currentPhotoInspection = {
-    id: id,
+    request, id: id,
     type: type,
     url: photoUrl || "",
     name: name || "Usuário",
@@ -296,12 +397,17 @@ window.openPhotoPreview = function (id, type, name, role, photoUrl, photoStatus)
 
   if (photoUrl && photoUrl.trim() !== "") {
     if (imgEl) {
-      imgEl.src = photoUrl;
+      imgEl.dataset.adminPhoto = photoUrl;
+      displayAdminPhoto(imgEl);
       imgEl.classList.remove("hidden");
     }
     if (placeholderEl) placeholderEl.classList.add("hidden");
   } else {
-    if (imgEl) imgEl.classList.add("hidden");
+    if (imgEl) {
+      imgEl.dataset.adminPhoto = "";
+      displayAdminPhoto(imgEl);
+      imgEl.classList.add("hidden");
+    }
     if (placeholderEl) {
       placeholderEl.textContent = (name || "U").charAt(0).toUpperCase();
       placeholderEl.classList.remove("hidden");
@@ -319,10 +425,57 @@ window.openPhotoPreview = function (id, type, name, role, photoUrl, photoStatus)
     `;
   }
 
+  const hasSubmission = typeof photoUrl === "string" && photoUrl.trim().length > 0;
+  for (const buttonId of ["btn-approve-photo", "btn-reject-photo"]) {
+    const button = document.getElementById(buttonId);
+    if (button) {
+      button.disabled = !hasSubmission;
+      button.title = hasSubmission ? "" : "Não há foto submetida para analisar";
+    }
+  }
+
   modal.classList.remove("hidden");
 };
 
+window.analyzePassengerPhoto = function(id) {
+  const p = passageirosCache.find(row => String(row.id) === String(id));
+  const request = solicitacoesCache.find(row => row.status === "Pendente" && row.tipo_alteracao === "foto" && row.tipo_usuario === "passageiro" && String(row.usuario_id) === String(id));
+  const url = request?.dados_novos?.foto_url || request?.dados_novos?.avatar_url || getAvatarUrl(p);
+  if (!p || !url) return showNotification("Não há foto submetida para analisar.", "warning");
+  openPhotoPreview(p.id, "passenger", p.nome_social || p.nome || "Passageiro",
+    `Passageiro (${p.empresa || "SR Convênio"})`, url, request ? "Pendente" : officialPhotoStatus(p), request?.id || null);
+};
+
+window.analyzeDriverPhoto = function(id) {
+  const m = motoristasCache.find(row => String(row.id) === String(id));
+  const request = solicitacoesCache.find(row => row.status === "Pendente" && row.tipo_alteracao === "foto" && row.tipo_usuario === "motorista" && String(row.usuario_id) === String(id));
+  const url = request?.dados_novos?.foto_url || request?.dados_novos?.avatar_url || getAvatarUrl(m);
+  if (!m || !url) return showNotification("Não há foto submetida para analisar.", "warning");
+  openPhotoPreview(m.id, "driver", m.nome_social || m.nome || "Motorista",
+    `Motorista (${resolveDriverOperationalType(m) || "modalidade pendente"})`, url, request ? "Pendente" : officialPhotoStatus(m), request?.id || null);
+};
+
+function hasPhotoSubmission(id, type) {
+  const target = type === "driver" ? "motorista" : "passageiro";
+  const records = type === "driver" ? motoristasCache : passageirosCache;
+  const user = records.find(row => String(row.id) === String(id));
+  return !!getAvatarUrl(user) || solicitacoesCache.some(row => row.status === "Pendente" && row.tipo_alteracao === "foto" && row.tipo_usuario === target && String(row.usuario_id) === String(id) && !!(row.dados_novos?.foto_url || row.dados_novos?.avatar_url));
+}
+
+window.viewDriver = function(id) {
+  const m = motoristasCache.find(row => String(row.id) === String(id));
+  if (!m) return showNotification("Motorista não encontrado. Atualize a lista.", "error");
+  window.alert([
+    `Nome: ${m.nome_completo || m.nome || "—"}`, `Telefone: ${m.telefone || m.phone || "—"}`,
+    `CPF: ${m.cpf || "—"}`, `E-mail: ${m.email || "—"}`,
+    `Veículo: ${[m.marca_veiculo, m.modelo_veiculo].filter(Boolean).join(" ") || "—"}`,
+    `Placa: ${m.placa_veiculo || "—"}`, `Categoria: ${resolveDriverOperationalType(m) || "Pendente"}`,
+    `Status cadastral: ${m.status || "—"}`, `Status da foto: ${officialPhotoStatus(m)}`
+  ].join("\n"));
+};
+
 function setupPhotoModal() {
+  let photoSaving = false;
   const modal = document.getElementById("photo-preview-modal");
   const closeBtn = document.getElementById("close-photo-modal");
   const closeViewBtn = document.getElementById("btn-close-photo-view");
@@ -331,6 +484,11 @@ function setupPhotoModal() {
 
   const closeModal = () => {
     if (modal) modal.classList.add("hidden");
+    const image = document.getElementById("photo-preview-img");
+    if (image) {
+      image.dataset.adminPhoto = "";
+      displayAdminPhoto(image);
+    }
   };
 
   if (closeBtn) closeBtn.addEventListener("click", closeModal);
@@ -343,122 +501,61 @@ function setupPhotoModal() {
 
   if (approveBtn) {
     approveBtn.addEventListener("click", async () => {
-      if (!currentPhotoInspection.id) return;
-      const { id, type } = currentPhotoInspection;
+      if (photoSaving || !currentPhotoInspection.id) return;
+      const { id, type, url, request } = currentPhotoInspection;
+      photoSaving = true;
       try {
+        await requireConfirmedAdmin();
+        const table = type === "passenger" ? "passageiros" : "motoristas";
+        const image = document.getElementById("photo-preview-img");
+        if (image?.dataset.adminPhoto !== url || !image.complete || !image.naturalWidth)
+          throw new Error("Aguarde a imagem carregar para aprovar.");
+        await reviewPhoto(table, id, url, true, null, request);
+        await loadSolicitacoes();
         if (type === "passenger") {
-          const p = passageirosCache.find((item) => String(item.id) === String(id));
-          if (p) {
-            p.foto_status = "Aprovada";
-            p.updated_at = new Date().toISOString();
-          }
-          localStorage.setItem("sr_passageiros_cache", JSON.stringify(passageirosCache));
-          if (supabaseClient) {
-            try {
-              await supabaseClient
-                .from("passageiros")
-                .update({ foto_status: "Aprovada", updated_at: new Date().toISOString() })
-                .eq("id", id);
-            } catch (_) {}
-            try {
-              await supabaseClient
-                .from("profiles")
-                .update({ foto_status: "Aprovada", photo_status: "approved", updated_at: new Date().toISOString() })
-                .eq("id", id);
-            } catch (_) {}
-          }
-          renderOverviewApprovals();
-          renderPassengerApprovals();
-          renderPassengersBase();
+          await loadPassageiros();
         } else {
-          const m = motoristasCache.find((item) => String(item.id) === String(id));
-          if (m) {
-            m.foto_status = "Aprovada";
-            m.updated_at = new Date().toISOString();
-          }
-          localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
-          if (supabaseClient) {
-            await supabaseClient
-              .from("motoristas")
-              .update({ foto_status: "Aprovada", updated_at: new Date().toISOString() })
-              .eq("id", id);
-          }
-          renderOverviewApprovals();
-          renderApprovals();
-          renderDrivers();
+          await loadMotoristas();
         }
+        renderOverviewApprovals();
         showNotification("Foto de perfil homologada com sucesso!", "success");
         closeModal();
       } catch (err) {
         showNotification("Erro ao homologar foto: " + err.message, "error");
+      } finally {
+        photoSaving = false;
       }
     });
   }
 
   if (rejectBtn) {
     rejectBtn.addEventListener("click", async () => {
-      if (!currentPhotoInspection.id) return;
-      const { id, type } = currentPhotoInspection;
+      if (photoSaving || !currentPhotoInspection.id) return;
+      const { id, type, url, request } = currentPhotoInspection;
       const reason = prompt(
         "Informe o motivo da recusa da foto para o usuário:",
         "Foto fora do enquadramento ou ilegível. Por favor, reenvie uma foto nítida e centralizada do rosto."
       );
       if (reason === null) return;
 
+      photoSaving = true;
       try {
+        await requireConfirmedAdmin();
+        const table = type === "passenger" ? "passageiros" : "motoristas";
+        await reviewPhoto(table, id, url, false, reason, request);
+        await loadSolicitacoes();
         if (type === "passenger") {
-          const p = passageirosCache.find((item) => String(item.id) === String(id));
-          if (p) {
-            p.foto_status = "Rejeitada";
-            p.motivo_rejeicao = reason;
-            p.updated_at = new Date().toISOString();
-          }
-          localStorage.setItem("sr_passageiros_cache", JSON.stringify(passageirosCache));
-          if (supabaseClient) {
-            try {
-              await supabaseClient
-                .from("passageiros")
-                .update({ foto_status: "Rejeitada", motivo_rejeicao: reason, updated_at: new Date().toISOString() })
-                .eq("id", id);
-            } catch (_) {}
-            try {
-              await supabaseClient
-                .from("profiles")
-                .update({
-                  foto_status: "Rejeitada",
-                  photo_status: "rejected",
-                  motivo_rejeicao: reason,
-                  rejection_reason: reason,
-                  updated_at: new Date().toISOString()
-                })
-                .eq("id", id);
-            } catch (_) {}
-          }
-          renderOverviewApprovals();
-          renderPassengerApprovals();
-          renderPassengersBase();
+          await loadPassageiros();
         } else {
-          const m = motoristasCache.find((item) => String(item.id) === String(id));
-          if (m) {
-            m.foto_status = "Rejeitada";
-            m.motivo_rejeicao = reason;
-            m.updated_at = new Date().toISOString();
-          }
-          localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
-          if (supabaseClient) {
-            await supabaseClient
-              .from("motoristas")
-              .update({ foto_status: "Rejeitada", motivo_rejeicao: reason, updated_at: new Date().toISOString() })
-              .eq("id", id);
-          }
-          renderOverviewApprovals();
-          renderApprovals();
-          renderDrivers();
+          await loadMotoristas();
         }
+        renderOverviewApprovals();
         showNotification("Foto de perfil reprovada.", "warning");
         closeModal();
       } catch (err) {
         showNotification("Erro ao reprovar foto: " + err.message, "error");
+      } finally {
+        photoSaving = false;
       }
     });
   }
@@ -499,28 +596,14 @@ async function checkUserIsAdmin(user) {
       }
     }
 
-    // 2. Banco na Migration 014/015: RPC public.is_admin() + profiles/app_metadata (sem user_metadata)
+    // 2. Banco na Migration 014/015: RPC public.is_admin()
     const { data: isRpcAdmin, error: rpcError } = await supabaseClient.rpc("is_admin");
     if (!rpcError && isRpcAdmin === true) {
       currentAdminRole = "legacy_admin";
       return true;
     }
 
-    const { data: profData, error: profError } = await supabaseClient
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (!profError && profData && (profData.role === "admin" || profData.role === "master" || profData.role === "admin_master" || profData.role === "admin_operacional")) {
-      currentAdminRole = profData.role === "admin_operacional" ? "admin_operacional" : "legacy_admin";
-      return true;
-    }
-
-    if (user.app_metadata && (user.app_metadata.role === "admin" || user.app_metadata.claims_admin === true)) {
-      currentAdminRole = "legacy_admin";
-      return true;
-    }
+    currentAdminRole = "none";
 
     return false;
   } catch (err) {
@@ -1349,8 +1432,9 @@ async function loadPassageiros() {
     // Indexa registros da tabela passageiros
     if (passData && Array.isArray(passData)) {
       passData.forEach((p) => {
-        const key = String(p.id || p.email || ("pass_" + Math.random()));
-        passMap.set(key, { ...p });
+        if (!p.id) return;
+        const key = String(p.id);
+        passMap.set(key, { ...p, empresaCadastro: p.empresa });
       });
     }
 
@@ -1358,45 +1442,12 @@ async function loadPassageiros() {
     if (profData && Array.isArray(profData)) {
       profData.forEach((prof) => {
         const keyId = prof.id ? String(prof.id) : null;
-        const keyEmail = prof.email ? String(prof.email).toLowerCase().trim() : null;
-
-        let matchedKey = null;
-        if (keyId && passMap.has(keyId)) {
-          matchedKey = keyId;
-        } else if (keyEmail) {
-          for (const [k, v] of passMap.entries()) {
-            if (v.email && String(v.email).toLowerCase().trim() === keyEmail) {
-              matchedKey = k;
-              break;
-            }
-          }
-        }
-
-        const resolvedAvatar =
-          prof.avatar_url ||
-          prof.foto_url ||
-          prof.avatar ||
-          prof.foto ||
-          (prof.user_metadata && (prof.user_metadata.avatar_url || prof.user_metadata.avatar || prof.user_metadata.foto_url || prof.user_metadata.picture)) ||
-          null;
-
-        const resolvedFotoStatus =
-          prof.foto_status ||
-          (prof.photo_status === "approved"
-            ? "Aprovada"
-            : prof.photo_status === "rejected"
-            ? "Rejeitada"
-            : (resolvedAvatar ? "Pendente" : "Pendente"));
+        const matchedKey = keyId && passMap.has(keyId) ? keyId : null;
 
         if (matchedKey) {
           const existing = passMap.get(matchedKey);
           passMap.set(matchedKey, {
             ...existing,
-            foto_url: existing.foto_url || resolvedAvatar || existing.avatar_url,
-            avatar_url: existing.avatar_url || resolvedAvatar || existing.foto_url,
-            foto: existing.foto || resolvedAvatar,
-            avatar: existing.avatar || resolvedAvatar,
-            foto_status: existing.foto_status || resolvedFotoStatus,
             motivo_rejeicao: existing.motivo_rejeicao || prof.motivo_rejeicao || prof.rejection_reason || null,
             nome: existing.nome || prof.name || prof.nome || "Passageiro",
             nome_social: existing.nome_social || (prof.name || prof.nome || "").split(" ")[0] || "Passageiro",
@@ -1406,8 +1457,10 @@ async function loadPassageiros() {
             setor: existing.setor || prof.department || "Operações",
             cpf: existing.cpf || "Não informado"
           });
-        } else if (keyId || keyEmail) {
-          const newKey = keyId || keyEmail;
+        } else if (keyId) {
+          const newKey = keyId;
+          // Somente o registro oficial permite revisar fotos.
+          const resolvedAvatar = null;
           passMap.set(newKey, {
             id: prof.id || ("pass_" + Date.now()),
             nome: prof.name || prof.nome || (prof.email ? prof.email.split("@")[0] : "Passageiro"),
@@ -1424,7 +1477,7 @@ async function loadPassageiros() {
             avatar_url: resolvedAvatar,
             foto: resolvedAvatar,
             avatar: resolvedAvatar,
-            foto_status: resolvedFotoStatus,
+            foto_status: "Pendente",
             motivo_rejeicao: prof.motivo_rejeicao || prof.rejection_reason || null,
             status: prof.status === "active" || prof.is_approved ? "Aprovado" : (prof.status === "blocked" ? "Reprovado" : "Pendente"),
             origem: "App Passageiro",
@@ -1436,15 +1489,12 @@ async function loadPassageiros() {
 
     if (passMap.size > 0) {
       passageirosCache = Array.from(passMap.values());
-      localStorage.setItem("sr_passageiros_cache", JSON.stringify(passageirosCache));
     } else {
-      const localData = localStorage.getItem("sr_passageiros_cache");
-      passageirosCache = localData ? JSON.parse(localData) : getInitialPassengersMock();
+      passageirosCache = [];
     }
   } catch (err) {
     console.error("Erro ao carregar passageiros:", err);
-    const localData = localStorage.getItem("sr_passageiros_cache");
-    passageirosCache = localData ? JSON.parse(localData) : getInitialPassengersMock();
+    passageirosCache = [];
   }
 
   updateCompanyFilterOptions();
@@ -1458,110 +1508,52 @@ function getInitialPassengersMock() {
   return [];
 }
 
-function getInitialDriversMock() {
-  return [
-    {
-      id: "drv-01",
-      nome: "Silvio Ramos Martins",
-      nome_social: "Silvio Ramos",
-      nome_completo: "Silvio Ramos Martins",
-      cpf: "123.456.789-00",
-      telefone: "(92) 8416-2443",
-      email: "srlogistica21@gmail.com",
-      categoria_tipo: "particular",
-      categoria: "Particular",
-      recebe_voucher: true,
-      recebe_particular: true,
-      marca_veiculo: "Toyota",
-      modelo_veiculo: "Corolla XEi",
-      placa_veiculo: "PHA-4E21",
-      cor_veiculo: "Prata",
-      status: "Aprovado",
-      vehicle_status: "Aprovado",
-      created_at: new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString()
-    },
-    {
-      id: "drv-02",
-      nome: "Marcos Paulo Souza",
-      nome_social: "Marcos Paulo",
-      nome_completo: "Marcos Paulo Souza",
-      cpf: "987.654.321-11",
-      telefone: "(92) 99123-4567",
-      email: "marcos.transporte@gmail.com",
-      categoria_tipo: "empresa",
-      categoria: "Empresa",
-      recebe_voucher: true,
-      recebe_particular: false,
-      marca_veiculo: "Chevrolet",
-      modelo_veiculo: "Spin 7 Lugares",
-      placa_veiculo: "QZZ-1A90",
-      cor_veiculo: "Branco",
-      status: "Aprovado",
-      vehicle_status: "Aprovado",
-      created_at: new Date(Date.now() - 20 * 24 * 3600 * 1000).toISOString()
-    },
-    {
-      id: "drv-03",
-      nome: "Antônio Carlos Vieira",
-      nome_social: "Antônio Carlos",
-      nome_completo: "Antônio Carlos Vieira",
-      cpf: "456.789.123-22",
-      telefone: "(92) 98877-6655",
-      email: "acarlos.log@outlook.com",
-      categoria_tipo: "particular",
-      categoria: "Particular",
-      recebe_voucher: true,
-      recebe_particular: true,
-      marca_veiculo: "Renault",
-      modelo_veiculo: "Logan Zen",
-      placa_veiculo: "NOX-3382",
-      cor_veiculo: "Cinza",
-      status: "Aprovado",
-      vehicle_status: "Aprovado",
-      created_at: new Date(Date.now() - 10 * 24 * 3600 * 1000).toISOString()
-    }
-  ];
-}
-
 // --- MOTORISTAS: CARREGAMENTO & CACHE RESILIENTE ---
 async function loadMotoristas() {
-  try {
-    if (supabaseClient) {
-      const { data, error } = await supabaseClient
-        .from("motoristas")
-        .select("*")
-        .order("created_at", { ascending: false });
+  motoristasCache = [];
 
-      if (error) {
-        console.warn("Aviso ao buscar motoristas no Supabase:", error.message, "(utilizando armazenamento local)");
-        const localData = localStorage.getItem("sr_motoristas_cache");
-        motoristasCache = localData ? JSON.parse(localData) : getInitialDriversMock();
-      } else if (data && data.length > 0) {
-        // Normaliza campos de categoria e permissões de corrida
-        motoristasCache = data.map((m) => {
-          const isEmpresa = (m.categoria_tipo === "empresa" || m.categoria === "Empresa" || String(m.categoria_tipo).toLowerCase() === "empresa");
-          return {
-            ...m,
-            categoria_tipo: isEmpresa ? "empresa" : "particular",
-            categoria: isEmpresa ? "Empresa" : "Particular",
-            recebe_voucher: true,
-            recebe_particular: !isEmpresa
-          };
-        });
-        localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
-      } else {
-        const localData = localStorage.getItem("sr_motoristas_cache");
-        motoristasCache = localData ? JSON.parse(localData) : getInitialDriversMock();
-        localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
-      }
-    } else {
-      const localData = localStorage.getItem("sr_motoristas_cache");
-      motoristasCache = localData ? JSON.parse(localData) : getInitialDriversMock();
+  try {
+    if (!supabaseClient) {
+      throw new Error("Supabase indisponivel.");
     }
+
+    const { data: authData, error: authError } =
+      await supabaseClient.auth.getUser();
+
+    if (authError || !authData?.user?.id) {
+      throw new Error("Sessao administrativa invalida.");
+    }
+
+    const { data: authorized, error: adminError } =
+      await supabaseClient.rpc("is_admin");
+
+    if (adminError || authorized !== true) {
+      throw new Error("Autorizacao administrativa nao confirmada.");
+    }
+
+    const { data, error } = await supabaseClient
+      .from("motoristas")
+      .select("*")
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+
+    if (!Array.isArray(data)) {
+      throw new Error("Resposta invalida do banco.");
+    }
+
+    motoristasCache = data;
+
   } catch (err) {
+    motoristasCache = [];
+
     console.error("Erro ao carregar motoristas:", err);
-    const localData = localStorage.getItem("sr_motoristas_cache");
-    motoristasCache = localData ? JSON.parse(localData) : getInitialDriversMock();
+
+    showNotification(
+      "Nao foi possivel consultar os motoristas. " +
+      "Verifique a conexao e a autorizacao administrativa.",
+      "error"
+    );
   }
 
   updateMetrics();
@@ -1666,7 +1658,19 @@ function renderOverviewApprovals() {
     .filter((m) => m.status === "Pendente" || m.vehicle_status === "Pendente")
     .slice(0, 3);
 
-  if (pendingAlterations.length === 0 && pendingPassengers.length === 0 && pendingDrivers.length === 0) {
+  const pendingPhotos = [];
+  for (const [type, rows, kind] of [["passenger", passageirosCache, "passageiro"], ["driver", motoristasCache, "motorista"]]) {
+    const requests = new Map(solicitacoesCache.filter(s => s.tipo_usuario === kind &&
+      s.tipo_alteracao === "foto" && s.status === "Pendente").map(s => [String(s.usuario_id), s]));
+    for (const row of rows) {
+      const request = requests.get(String(row.id));
+      const url = getAvatarUrl(request?.dados_novos);
+      const item = url ? { ...row, foto_url: url, avatar_url: url, foto_status: "Pendente" } : row;
+      if (item.id && getAvatarUrl(item) && officialPhotoStatus(item) === "Pendente")
+        pendingPhotos.push({ item, type, request: url ? request.id : null });
+    }
+  }
+  if (!pendingPhotos.length && pendingAlterations.length === 0 && pendingPassengers.length === 0 && pendingDrivers.length === 0) {
     container.innerHTML =
       '<p class="loading-state"><i class="fas fa-check-circle" style="color:#268269;"></i> Nenhuma solicitação pendente no momento.</p>';
     return;
@@ -1675,6 +1679,16 @@ function renderOverviewApprovals() {
   let html = "";
 
   // 1. Alterações Cadastrais Pendentes no topo com destaque
+  for (const {item: p, type, request} of pendingPhotos) {
+    html += `
+      <div class="approval-row">
+        ${renderAvatarHTML(p, type, request)}
+        <strong>${escapeHtml(p.nome_social || p.nome || p.name || "Usuário")} · ${type === "driver" ? "Motorista" : "Passageiro"}</strong>
+        <button type="button" class="btn btn-secondary"
+          onclick="this.parentElement.querySelector('.user-avatar-cell').click()">Revisar foto</button>
+      </div>`;
+  }
+
   pendingAlterations.forEach((s) => {
     const userTypeLabel = s.tipo_usuario === "motorista" ? "Motorista" : "Passageiro";
     const typeTag = s.tipo_alteracao === "empresa" ? "Empresa / Setor" :
@@ -1716,7 +1730,7 @@ function renderOverviewApprovals() {
       (p.empresa || "Empresa não inf.") +
       (p.setor ? " · " + p.setor : "") +
       (p.telefone ? " · " + p.telefone : "");
-    const photoStatus = p.foto_status || "Pendente";
+    const photoStatus = officialPhotoStatus(p);
 
     html += `
       <div class="approval-row" style="display:flex; justify-content:space-between; align-items:center; padding:12px; border-bottom:1px solid var(--line);">
@@ -1727,17 +1741,17 @@ function renderOverviewApprovals() {
               <strong>${escapeHtml(name)}</strong>
               <span class="tag-company">${escapeHtml(p.empresa || "Passageiro")}</span>
               <span class="photo-status-badge ${photoStatus === 'Aprovada' ? 'approved' : photoStatus === 'Rejeitada' ? 'rejected' : 'pending'}">
-                <i class="fas fa-camera"></i> ${photoStatus === 'Aprovada' ? 'Foto OK' : photoStatus === 'Rejeitada' ? 'Foto Reprovada' : 'Foto Pendente'}
+                <i class="fas fa-camera"></i> ${photoStatusText(photoStatus, 'Foto em Análise')}
               </span>
             </div>
             <small style="color:var(--ink-soft);">${escapeHtml(subInfo)}</small>
             <div>
-              <span class="voucher-status-tag locked"><i class="fas fa-clock"></i> Aguardando Liberação de Voucher (PIX Liberado)</span>
+              <span class="voucher-status-tag locked"><i class="fas fa-clock"></i> Aguardando liberação de Voucher</span>
             </div>
           </div>
         </div>
         <div style="display:flex; gap:6px; flex-shrink:0;">
-          <button class="btn btn-primary" style="padding:5px 10px; font-size:11px; min-height:28px; width:auto;" onclick="approvePassenger('${p.id}')" title="Aprovar passageiro e liberar Voucher Corporativo">
+          <button class="btn btn-primary" style="padding:5px 10px; font-size:11px; min-height:28px; width:auto;" onclick="approvePassenger('${p.id}')" title="Aprovar passageiro">
             <i class="fas fa-check"></i> Aprovar
           </button>
           <button class="btn btn-secondary" style="padding:5px 8px; font-size:11px; min-height:28px;" onclick="rejectPassenger('${p.id}')" title="Desativar / Reprovar">
@@ -1761,8 +1775,8 @@ function renderOverviewApprovals() {
       " (" +
       (m.placa_veiculo || "—") +
       ")";
-    const isEmpresa = m.categoria_tipo === "empresa" || m.categoria === "Empresa";
-    const photoStatus = m.foto_status || "Pendente";
+    const isEmpresa = resolveDriverOperationalType(m) === "empresa";
+    const photoStatus = officialPhotoStatus(m);
 
     html += `
       <div class="approval-row" style="display:flex; justify-content:space-between; align-items:center; padding:12px; border-bottom:1px solid var(--line);">
@@ -1772,10 +1786,10 @@ function renderOverviewApprovals() {
             <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
               <strong>${escapeHtml(displayName)}</strong>
               <span class="${isEmpresa ? 'tag-category-empresa' : 'tag-category-particular'}">
-                <i class="fas ${isEmpresa ? 'fa-building' : 'fa-user'}"></i> ${isEmpresa ? 'Frota Empresa' : 'Particular'}
+                <i class="fas ${isEmpresa ? 'fa-building' : 'fa-user'}"></i> ${resolveDriverOperationalType(m) ? (isEmpresa ? 'Frota Empresa' : 'Particular') : 'Modalidade pendente'}
               </span>
               <span class="photo-status-badge ${photoStatus === 'Aprovada' ? 'approved' : photoStatus === 'Rejeitada' ? 'rejected' : 'pending'}">
-                <i class="fas fa-camera"></i> ${photoStatus === 'Aprovada' ? 'Foto OK' : photoStatus === 'Rejeitada' ? 'Foto Reprovada' : 'Foto Pendente'}
+                <i class="fas fa-camera"></i> ${photoStatusText(photoStatus, 'Foto em Análise')}
               </span>
             </div>
             <small style="color:var(--ink-soft);">${escapeHtml(carInfo)}</small>
@@ -1828,99 +1842,32 @@ function setupAlterationFilters() {
   }
 }
 
+let solicitacoesGeneration = 0;
 async function loadSolicitacoes() {
-  let loadedList = [];
-  if (supabaseClient) {
-    try {
-      const { data, error } = await supabaseClient
-        .from("solicitacoes_alteracao")
-        .select("*")
-        .order("created_at", { ascending: false });
-
-      if (error) {
-        console.warn(
-          "Aviso ao buscar solicitacoes_alteracao no Supabase:",
-          error.message,
-          "(utilizando armazenamento local de contingência)"
-        );
-      } else if (data && Array.isArray(data)) {
-        loadedList = data;
-      }
-    } catch (err) {
-      console.error("Erro ao carregar solicitacoes_alteracao:", err);
-    }
+  const generation = ++solicitacoesGeneration;
+  const container = document.getElementById("alterations-container");
+  container?.setAttribute("aria-busy", "true");
+  let next;
+  try {
+    await requireConfirmedAdmin();
+    const { data, error } = await supabaseClient.from("solicitacoes_alteracao")
+      .select("*").order("created_at", { ascending: false });
+    if (error || !data) throw new Error("Consulta indisponível.");
+    next = data;
+  } catch {
+    if (generation !== solicitacoesGeneration) return;
+    showNotification("Não foi possível consultar as solicitações.", "error");
   }
-
-  // Fallback / Enriquecimento com solicitações locais ou embutidas nos motoristas
-  const localData = localStorage.getItem("sr_solicitacoes_cache");
-  if (localData) {
-    try {
-      const parsedLocal = JSON.parse(localData);
-      if (Array.isArray(parsedLocal)) {
-        parsedLocal.forEach((locItem) => {
-          if (!loadedList.some((l) => String(l.id) === String(locItem.id))) {
-            loadedList.push(locItem);
-          }
-        });
-      }
-    } catch {}
-  }
-
-  // Verifica se há motoristas no cache com solicitação pendente
-  if (Array.isArray(motoristasCache)) {
-    motoristasCache.forEach((m) => {
-      let pendingData = m.pending_personal_data;
-      if (!pendingData && typeof window !== "undefined") {
-        try {
-          const cached = localStorage.getItem(`mobipro_pending_personal_${m.id}`);
-          if (cached) pendingData = JSON.parse(cached);
-        } catch {}
-      }
-
-      if (pendingData) {
-        const solId = `sol_driver_${m.id}`;
-        const alreadyExists = loadedList.some((s) => String(s.usuario_id) === String(m.id) && s.status === "Pendente");
-        if (!alreadyExists) {
-          loadedList.unshift({
-            id: solId,
-            tipo_usuario: "motorista",
-            usuario_id: m.id,
-            usuario_nome: pendingData.fullName || pendingData.displayName || m.nome_completo || m.nome || "Motorista SR",
-            tipo_alteracao: "dados_cadastrais",
-            dados_anteriores: {
-              nome: m.nome || "",
-              nome_social: m.nome_social || "",
-              nome_completo: m.nome_completo || "",
-              cpf: m.cpf || "—",
-              cnh: m.cnh || "—",
-              telefone: m.telefone || m.phone || "—",
-              email: m.email || "",
-            },
-            dados_novos: {
-              nome: pendingData.displayName || pendingData.fullName,
-              nome_social: pendingData.displayName || pendingData.fullName,
-              nome_completo: pendingData.fullName || pendingData.displayName,
-              cpf: pendingData.cpf,
-              cnh: pendingData.cnh,
-              telefone: pendingData.phone,
-              data_nascimento: pendingData.birthDate,
-              email: pendingData.email || m.email,
-            },
-            justificativa: "Solicitação de alteração cadastral enviada pelo aplicativo do motorista",
-            status: "Pendente",
-            created_at: m.updated_at || new Date().toISOString()
-          });
-        }
-      }
-    });
-  }
-
-  solicitacoesCache = loadedList;
-  localStorage.setItem("sr_solicitacoes_cache", JSON.stringify(solicitacoesCache));
-
+  if (generation !== solicitacoesGeneration) return;
+  solicitacoesCache = next || [];
   updateMetrics();
   renderOverviewApprovals();
   renderSolicitacoes();
+  if (container) {
+    container.dataset.loadState = next ? "ready" : "error";
+    container.dataset.generation = String(generation);
+    container.setAttribute("aria-busy", "false");
+  }
 }
 
 function renderSolicitacoes() {
@@ -2017,7 +1964,7 @@ function renderSolicitacoes() {
     const diffHTML = renderDiffHTML(s.dados_anteriores, s.dados_novos, s.tipo_alteracao);
 
     html += `
-      <tr>
+      <tr data-request-id="${escapeHtml(String(s.id))}">
         <td>
           <div style="display:flex; align-items:center; gap:10px;">
             ${userObj ? renderAvatarHTML(userObj, s.tipo_usuario === 'motorista' ? 'driver' : 'passenger') : `
@@ -2051,6 +1998,7 @@ function renderSolicitacoes() {
         <td style="text-align:right;">
           ${s.status === 'Pendente' ? `
             <div style="display:flex; gap:6px; justify-content:flex-end;">
+              ${s.tipo_alteracao === 'foto' && (s.dados_novos?.foto_url || s.dados_novos?.avatar_url) ? `<button class="btn btn-secondary" style="padding:6px 10px; font-size:11px; min-height:30px; width:auto;" onclick="analyzeRequestedPhoto('${s.id}')" title="Visualizar e decidir a foto"><i class="fas fa-camera"></i> Analisar Foto</button>` : ''}
               <button class="btn btn-primary" style="padding:6px 12px; font-size:11px; min-height:30px; width:auto;" onclick="aprovarAlteracao('${s.id}')" title="Aprovar e atualizar dados oficiais">
                 <i class="fas fa-check"></i> Aprovar Oficial
               </button>
@@ -2109,18 +2057,18 @@ function renderDiffHTML(oldData, newData, tipoAlt) {
     const valNew = n[k] !== undefined && n[k] !== null ? String(n[k]) : "—";
     const fieldName = labels[k] || k;
 
-    if (k === "foto_url") {
+    if (k === "foto_url" || k === "avatar_url") {
       rowsHtml += `
         <div style="margin-bottom:6px;">
           <strong style="font-size:10px; color:var(--ink-soft); text-transform:uppercase;">${fieldName}:</strong>
           <div class="diff-box" style="margin-top:4px;">
             <div class="diff-col">
               <span class="diff-title"><i class="fas fa-image"></i> Atual Oficial</span>
-              ${valOld !== "—" ? `<img src="${escapeHtml(valOld)}" alt="Foto atual" style="width:46px; height:46px; border-radius:50%; object-fit:cover; border:2px solid var(--line);">` : '<span class="diff-val-old">Sem foto</span>'}
+              ${valOld !== "—" ? `<img data-admin-photo="${escapeHtml(valOld)}" alt="Foto atual" style="width:46px; height:46px; border-radius:50%; object-fit:cover; border:2px solid var(--line);">` : '<span class="diff-val-old">Sem foto</span>'}
             </div>
             <div class="diff-col">
               <span class="diff-title" style="color:var(--green);"><i class="fas fa-sparkles"></i> Nova Solicitada</span>
-              ${valNew !== "—" ? `<img src="${escapeHtml(valNew)}" alt="Nova foto" style="width:46px; height:46px; border-radius:50%; object-fit:cover; border:2px solid var(--green);">` : '<span class="diff-val-new">Sem foto</span>'}
+              ${valNew !== "—" ? `<img data-admin-photo="${escapeHtml(valNew)}" alt="Nova foto" style="width:46px; height:46px; border-radius:50%; object-fit:cover; border:2px solid var(--green);">` : '<span class="diff-val-new">Sem foto</span>'}
             </div>
           </div>
         </div>
@@ -2147,28 +2095,33 @@ function renderDiffHTML(oldData, newData, tipoAlt) {
   return rowsHtml || '<div style="color:var(--ink-soft); font-size:11px;">Nenhuma alteração detectada nos campos.</div>';
 }
 
-// Helper de atualização resiliente para o Supabase
-async function updateSupabaseTableResilient(tableName, recordId, payload) {
-  if (!supabaseClient || !recordId) return false;
-  let p = { ...payload };
-  let attempts = 0;
-  while (attempts < 20) {
-    attempts++;
-    const { error } = await supabaseClient.from(tableName).update(p).eq("id", recordId);
-    if (!error) {
-      console.log(`[Admin] Sucesso ao atualizar ${tableName} (${recordId})`);
-      return true;
-    }
-    const colMatch = error.message.match(/Could not find the '([^']+)' column/i);
-    if (colMatch && colMatch[1] && p[colMatch[1]] !== undefined) {
-      console.warn(`[Admin] Coluna '${colMatch[1]}' não existe em ${tableName}. Removendo e tentando novamente...`);
-      delete p[colMatch[1]];
-    } else {
-      console.warn(`[Admin] Aviso ao atualizar ${tableName} (${recordId}):`, error.message);
-      break;
-    }
+// Confirma a linha modificada no Supabase
+async function saveRegistration(target, id, changes, profile = null, options = {}) {
+  const { data, error } = await supabaseClient.rpc("admin_save_registration_v17", {
+    p_target: target, p_id: id, p_changes: changes, p_profile: profile,
+    p_create: options.create === true, p_review: options.review || null, p_request: options.request || null
+  });
+  if (error && !options.create) {
+    const code = /^[A-Z0-9]{5,10}$/.test(error.code) ? error.code : "RPC";
+    const reason = ["ADMIN_REQUIRED", "INVALID_REGISTRATION", "INVALID_FIELDS", "PROFILE_ROLE_MISMATCH",
+      "REGISTRATION_NOT_CONFIRMED", "STALE_REQUEST", "REQUEST_FAILED"].includes(error.message)
+      ? error.message : ({ "23505": "valor duplicado", "23502": "campo obrigatório",
+        "22P02": "tipo inválido", "42703": "coluna inexistente", "42501": "acesso negado" }[code] || "registro não confirmado");
+    // Preserve only PostgREST's bounded status and a known-safe SQLSTATE/message.
+    // Never surface response bodies, hints, details, request values or headers.
+    const httpStatus = Number.isInteger(error.status) ? error.status : null;
+    throw new Error('RPC v17' + (httpStatus ? ' HTTP ' + httpStatus : '') + ' (' + code + ') ' + reason);
   }
-  return false;
+  if (error || data?.record?.id !== id || (options.review && data.request?.status !== options.review.status)
+      || (options.request && (!data.request?.id || data.request.status !== "Pendente"))) {
+    throw new Error(options.create && profile ? "Conta criada no Auth. Confira o cadastro no painel. Se ausente, repita nesta aba com o mesmo e-mail em até 15 minutos." : "Gravação administrativa não confirmada. Confira o cadastro antes de repetir.");
+  }
+  return data;
+}
+
+async function updateConfirmedRecord(tableName, recordId, payload) {
+  const { data, error } = await supabaseClient.from(tableName).update(payload).eq("id", recordId).select("id").single();
+  if (error || data?.id !== recordId) throw new Error("Atualização não confirmada em " + tableName);
 }
 
 // APROVAÇÃO OFICIAL DE ALTERAÇÃO CADASTRAL
@@ -2181,6 +2134,8 @@ async function aprovarAlteracao(solicitacaoId) {
   }
 
   try {
+    await requirePendingRequest(item);
+    if (item.tipo_alteracao === "foto") return await reviewReplacement(item, true);
     const novos = item.dados_novos || {};
     let adminEmail = "Administrador SR";
     if (supabaseClient && supabaseClient.auth) {
@@ -2199,60 +2154,17 @@ async function aprovarAlteracao(solicitacaoId) {
     const setorNormalizado = novos.setor || novos.department;
     const matriculaNormalizada = novos.matricula || novos.employee_registration || novos.employee_id;
     const turnoNormalizado = novos.turno || novos.shift;
-    const fotoNormalizada = novos.foto_url || novos.avatar_url || novos.foto || novos.avatar;
-
-    // Atualiza cache local de usuários oficiais
-    if (item.tipo_usuario === "passageiro") {
-      const p = passageirosCache.find((u) => String(u.id) === String(item.usuario_id));
-      if (p) {
-        if (nomeNormalizado) { p.nome = nomeNormalizado; p.name = nomeNormalizado; }
-        if (telefoneNormalizado) { p.telefone = telefoneNormalizado; p.phone = telefoneNormalizado; }
-        if (cpfNormalizado) p.cpf = cpfNormalizado;
-        if (enderecoNormalizado) { p.endereco = enderecoNormalizado; p.pickup_address = enderecoNormalizado; }
-        if (empresaNormalizada) { p.empresa = empresaNormalizada; p.company = empresaNormalizada; }
-        if (setorNormalizado) { p.setor = setorNormalizado; p.department = setorNormalizado; }
-        if (matriculaNormalizada) { p.matricula = matriculaNormalizada; p.employee_registration = matriculaNormalizada; }
-        if (turnoNormalizado) { p.turno = turnoNormalizado; p.shift = turnoNormalizado; }
-        if (fotoNormalizada) { p.foto_url = fotoNormalizada; p.avatar_url = fotoNormalizada; p.foto_status = "Aprovada"; }
-        p.solicitacao_pendente = false;
-        p.updated_at = new Date().toISOString();
-      }
-      localStorage.setItem("sr_passageiros_cache", JSON.stringify(passageirosCache));
-    } else {
-      const m = motoristasCache.find((u) => String(u.id) === String(item.usuario_id));
-      if (m) {
-        if (nomeNormalizado) { m.nome = nomeNormalizado; m.nome_social = nomeNormalizado; m.name = nomeNormalizado; }
-        if (telefoneNormalizado) { m.telefone = telefoneNormalizado; m.phone = telefoneNormalizado; }
-        if (cpfNormalizado) m.cpf = cpfNormalizado;
-        if (novos.marca_veiculo || novos.brand) m.marca_veiculo = novos.marca_veiculo || novos.brand;
-        if (novos.modelo_veiculo || novos.model) m.modelo_veiculo = novos.modelo_veiculo || novos.model;
-        if (novos.cor_veiculo || novos.color) m.cor_veiculo = novos.cor_veiculo || novos.color;
-        if (novos.placa_veiculo || novos.plate) m.placa_veiculo = novos.placa_veiculo || novos.plate;
-        if (novos.categoria_tipo || novos.categoria) {
-          const isEmpresa = (novos.categoria_tipo === "empresa" || novos.categoria === "Empresa");
-          m.categoria_tipo = isEmpresa ? "empresa" : "particular";
-          m.categoria = isEmpresa ? "Empresa" : "Particular";
-          m.recebe_voucher = true;
-          m.recebe_particular = !isEmpresa;
-        }
-        if (fotoNormalizada) { m.foto_url = fotoNormalizada; m.avatar_url = fotoNormalizada; m.foto_status = "Aprovada"; }
-        m.dados_pessoais_status = "Aprovado";
-        m.solicitacao_pendente = false;
-        m.updated_at = new Date().toISOString();
-      }
-      localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
+    if (novos.foto_url || novos.avatar_url || novos.foto || novos.avatar) {
+      throw new Error("Pedido misto. Solicite uma alteração exclusiva de foto.");
     }
 
-    // 2. Atualiza item no cache de solicitações
-    item.status = "Aprovado";
-    item.analisado_por = adminEmail;
-    item.analisado_em = new Date().toISOString();
-    item.updated_at = new Date().toISOString();
-    localStorage.setItem("sr_solicitacoes_cache", JSON.stringify(solicitacoesCache));
+
 
     // 3. Atualiza no Supabase (Atualiza tabelas específicas e a tabela profiles)
-    if (supabaseClient) {
+    if (!supabaseClient) throw new Error("Conexão indisponível.");
+    {
       try {
+        let changes, profileChanges;
         if (item.tipo_usuario === "passageiro") {
           // Payload para a tabela passageiros
           const passPayload = {
@@ -2275,13 +2187,8 @@ async function aprovarAlteracao(solicitacaoId) {
             solicitacao_pendente: false,
             updated_at: new Date().toISOString()
           };
-          if (fotoNormalizada) {
-            passPayload.foto_url = fotoNormalizada;
-            passPayload.avatar_url = fotoNormalizada;
-            passPayload.foto_status = "Aprovada";
-          }
           Object.keys(passPayload).forEach((k) => passPayload[k] === undefined && delete passPayload[k]);
-          await updateSupabaseTableResilient("passageiros", item.usuario_id, passPayload);
+          changes = passPayload;
 
           // Payload para a tabela profiles
           const profPayload = {
@@ -2305,14 +2212,8 @@ async function aprovarAlteracao(solicitacaoId) {
             solicitacao_pendente: false,
             updated_at: new Date().toISOString()
           };
-          if (fotoNormalizada) {
-            profPayload.avatar_url = fotoNormalizada;
-            profPayload.foto_url = fotoNormalizada;
-            profPayload.foto_status = "Aprovada";
-            profPayload.photo_status = "approved";
-          }
           Object.keys(profPayload).forEach((k) => profPayload[k] === undefined && delete profPayload[k]);
-          await updateSupabaseTableResilient("profiles", item.usuario_id, profPayload);
+          profileChanges = profPayload;
 
         } else {
           // Payload para a tabela motoristas
@@ -2332,20 +2233,13 @@ async function aprovarAlteracao(solicitacaoId) {
             solicitacao_pendente: false,
             updated_at: new Date().toISOString()
           };
-          if (novos.categoria_tipo || novos.categoria) {
-            const isEmpresa = (novos.categoria_tipo === "empresa" || novos.categoria === "Empresa");
-            drvPayload.categoria_tipo = isEmpresa ? "empresa" : "particular";
-            drvPayload.categoria = isEmpresa ? "Empresa" : "Particular";
-            drvPayload.recebe_voucher = true;
-            drvPayload.recebe_particular = !isEmpresa;
+          if (novos.categoria_tipo !== undefined || item.tipo_alteracao === "categoria") {
+            if (!resolveDriverOperationalType(novos)) throw new Error("Permissões inconsistentes.");
+            Object.assign(drvPayload, { categoria_tipo: novos.categoria_tipo, recebe_voucher: true, recebe_particular: novos.recebe_particular });
           }
-          if (fotoNormalizada) {
-            drvPayload.foto_url = fotoNormalizada;
-            drvPayload.avatar_url = fotoNormalizada;
-            drvPayload.foto_status = "Aprovada";
-          }
+
           Object.keys(drvPayload).forEach((k) => drvPayload[k] === undefined && delete drvPayload[k]);
-          await updateSupabaseTableResilient("motoristas", item.usuario_id, drvPayload);
+          changes = drvPayload;
 
           // Payload para a tabela profiles do motorista
           const profPayload = {
@@ -2358,30 +2252,59 @@ async function aprovarAlteracao(solicitacaoId) {
             solicitacao_pendente: false,
             updated_at: new Date().toISOString()
           };
-          if (fotoNormalizada) {
-            profPayload.avatar_url = fotoNormalizada;
-            profPayload.foto_url = fotoNormalizada;
-            profPayload.foto_status = "Aprovada";
-            profPayload.photo_status = "approved";
-          }
           Object.keys(profPayload).forEach((k) => profPayload[k] === undefined && delete profPayload[k]);
-          await updateSupabaseTableResilient("profiles", item.usuario_id, profPayload);
+          profileChanges = profPayload;
         }
 
         // Atualiza o status em solicitacoes_alteracao no Supabase
-        try {
-          await supabaseClient.from("solicitacoes_alteracao").update({
-            status: "Aprovado",
-            analisado_por: adminEmail,
-            analisado_em: new Date().toISOString(),
-            updated_at: new Date().toISOString()
-          }).eq("id", item.id);
-        } catch {}
+        await saveRegistration(item.tipo_usuario === "passageiro" ? "passageiros" : "motoristas",
+          item.usuario_id, changes, profileChanges, { review: { id: item.id, dados_novos: item.dados_novos,
+            tipo_alteracao: item.tipo_alteracao, status: "Aprovado" } });
+      } catch (dbErr) { throw dbErr; }
+    }
+    // Atualiza cache local de usuários oficiais
+    if (item.tipo_usuario === "passageiro") {
+      const p = passageirosCache.find((u) => String(u.id) === String(item.usuario_id));
+      if (p) {
+        if (nomeNormalizado) { p.nome = nomeNormalizado; p.name = nomeNormalizado; }
+        if (telefoneNormalizado) { p.telefone = telefoneNormalizado; p.phone = telefoneNormalizado; }
+        if (cpfNormalizado) p.cpf = cpfNormalizado;
+        if (enderecoNormalizado) { p.endereco = enderecoNormalizado; p.pickup_address = enderecoNormalizado; }
+        if (empresaNormalizada) { p.empresa = empresaNormalizada; p.company = empresaNormalizada; }
+        if (setorNormalizado) { p.setor = setorNormalizado; p.department = setorNormalizado; }
+        if (matriculaNormalizada) { p.matricula = matriculaNormalizada; p.employee_registration = matriculaNormalizada; }
+        if (turnoNormalizado) { p.turno = turnoNormalizado; p.shift = turnoNormalizado; }
+        p.solicitacao_pendente = false;
+        p.updated_at = new Date().toISOString();
+      }
+    } else {
+      const m = motoristasCache.find((u) => String(u.id) === String(item.usuario_id));
+      if (m) {
+        if (nomeNormalizado) { m.nome = nomeNormalizado; m.nome_social = nomeNormalizado; m.name = nomeNormalizado; }
+        if (telefoneNormalizado) { m.telefone = telefoneNormalizado; m.phone = telefoneNormalizado; }
+        if (cpfNormalizado) m.cpf = cpfNormalizado;
+        if (novos.marca_veiculo || novos.brand) m.marca_veiculo = novos.marca_veiculo || novos.brand;
+        if (novos.modelo_veiculo || novos.model) m.modelo_veiculo = novos.modelo_veiculo || novos.model;
+        if (novos.cor_veiculo || novos.color) m.cor_veiculo = novos.cor_veiculo || novos.color;
+        if (novos.placa_veiculo || novos.plate) m.placa_veiculo = novos.placa_veiculo || novos.plate;
+        if (resolveDriverOperationalType(novos)) {
+          const isEmpresa = novos.categoria_tipo === "empresa";
+          m.categoria_tipo = isEmpresa ? "empresa" : "particular";
 
-      } catch (dbErr) {
-        console.warn("Aviso ao persistir aprovação no Supabase:", dbErr.message);
+          m.recebe_voucher = true;
+          m.recebe_particular = !isEmpresa;
+        }
+        m.dados_pessoais_status = "Aprovado";
+        m.solicitacao_pendente = false;
+        m.updated_at = new Date().toISOString();
       }
     }
+
+    // 2. Atualiza item no cache de solicitações
+    item.status = "Aprovado";
+    item.analisado_por = adminEmail;
+    item.analisado_em = new Date().toISOString();
+    item.updated_at = new Date().toISOString();
 
     showNotification(`Alteração de "${item.usuario_nome}" homologada com sucesso! Os dados oficiais foram atualizados.`, "success");
     updateMetrics();
@@ -2420,7 +2343,9 @@ function setupAlterationRejectModal() {
   const form = document.getElementById("alt-reject-form");
   const feedback = document.getElementById("alt-reject-feedback");
 
+  let saving = false;
   function fechar() {
+    if (saving) return;
     if (modal) modal.classList.add("hidden");
   }
 
@@ -2442,9 +2367,13 @@ function setupAlterationRejectModal() {
       }
 
       const item = solicitacoesCache.find((s) => String(s.id) === String(id));
-      if (!item) return;
-
+      if (saving) return;
+      const submit = form.querySelector('[type="submit"]');
       try {
+        if (!item) throw new Error("Pedido indisponível. Atualize a lista.");
+        saving = true;
+        submit.disabled = true;
+        if (feedback) feedback.textContent = "";
         let adminEmail = "Administrador SR";
         if (supabaseClient && supabaseClient.auth) {
           const { data: sessionData } = await supabaseClient.auth.getSession();
@@ -2453,26 +2382,13 @@ function setupAlterationRejectModal() {
           }
         }
 
-        // Limpa flag de solicitação pendente no cache oficial
-        if (item.tipo_usuario === "passageiro") {
-          const p = passageirosCache.find((u) => String(u.id) === String(item.usuario_id));
-          if (p) p.solicitacao_pendente = false;
-          localStorage.setItem("sr_passageiros_cache", JSON.stringify(passageirosCache));
-        } else {
-          const m = motoristasCache.find((u) => String(u.id) === String(item.usuario_id));
-          if (m) m.solicitacao_pendente = false;
-          localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
+        await requirePendingRequest(item);
+        if (item.tipo_alteracao === "foto") {
+          await reviewReplacement(item, false, reason);
+          saving = false;
+          fechar();
+          return;
         }
-
-        item.status = "Rejeitado";
-        item.motivo_rejeicao = reason;
-        item.analisado_por = adminEmail;
-        item.analisado_em = new Date().toISOString();
-        item.updated_at = new Date().toISOString();
-        localStorage.setItem("sr_solicitacoes_cache", JSON.stringify(solicitacoesCache));
-
-        if (supabaseClient) {
-          try {
             const targetTable = item.tipo_usuario === "passageiro" ? "passageiros" : "motoristas";
             const rejectPayload = {
               solicitacao_pendente: false,
@@ -2482,22 +2398,27 @@ function setupAlterationRejectModal() {
               dados_empresa_status: "Reprovado",
               updated_at: new Date().toISOString()
             };
-            await updateSupabaseTableResilient(targetTable, item.usuario_id, rejectPayload);
-            await updateSupabaseTableResilient("profiles", item.usuario_id, { solicitacao_pendente: false, updated_at: new Date().toISOString() });
-
-            await supabaseClient.from("solicitacoes_alteracao").update({
-              status: "Rejeitado",
-              motivo_rejeicao: reason,
-              analisado_por: adminEmail,
-              analisado_em: new Date().toISOString(),
-              updated_at: new Date().toISOString()
-            }).eq("id", item.id);
-          } catch (dbErr) {
-            console.warn("Aviso ao persistir rejeição no Supabase:", dbErr.message);
-          }
+        await saveRegistration(targetTable, item.usuario_id, rejectPayload,
+          { solicitacao_pendente: false, updated_at: new Date().toISOString() },
+          { review: { id: item.id, dados_novos: item.dados_novos, tipo_alteracao: item.tipo_alteracao,
+            status: "Rejeitado", motivo_rejeicao: reason } });
+        // Limpa flag de solicitação pendente no cache oficial
+        if (item.tipo_usuario === "passageiro") {
+          const p = passageirosCache.find((u) => String(u.id) === String(item.usuario_id));
+          if (p) p.solicitacao_pendente = false;
+        } else {
+          const m = motoristasCache.find((u) => String(u.id) === String(item.usuario_id));
+          if (m) m.solicitacao_pendente = false;
         }
 
+        item.status = "Rejeitado";
+        item.motivo_rejeicao = reason;
+        item.analisado_por = adminEmail;
+        item.analisado_em = new Date().toISOString();
+        item.updated_at = new Date().toISOString();
+
         showNotification(`Solicitação de alteração para "${item.usuario_nome}" foi reprovada. Dados oficiais mantidos.`, "warning");
+        saving = false;
         fechar();
         updateMetrics();
         renderOverviewApprovals();
@@ -2510,6 +2431,9 @@ function setupAlterationRejectModal() {
           feedback.textContent = "Erro ao rejeitar: " + err.message;
           feedback.className = "feedback-msg error";
         }
+      } finally {
+        saving = false;
+        submit.disabled = false;
       }
     });
   }
@@ -2553,7 +2477,7 @@ function populateSimUsersList() {
   } else {
     motoristasCache.forEach((m) => {
       const name = m.nome_social || m.nome || "Motorista";
-      const cat = m.categoria || (m.categoria_tipo === "empresa" ? "Empresa" : "Particular");
+      const cat = resolveDriverOperationalType(m) || "Modalidade pendente";
       html += `<option value="${m.id}" data-type="motorista">${escapeHtml(name)} [${cat}]</option>`;
     });
   }
@@ -2615,14 +2539,14 @@ function renderAlterationFieldInputs() {
       </div>
     `;
   } else if (altType === "categoria") {
-    const curCat = (currentUser && (currentUser.categoria || currentUser.categoria_tipo)) || "Particular";
+    const curCat = resolveDriverOperationalType(currentUser) || "";
     html = `
       <div style="font-size:11px; margin-bottom:10px; color:var(--ink-soft);">
         <strong>Categoria Atual:</strong> <em>${escapeHtml(curCat)}</em>
       </div>
       <div class="form-group">
         <label for="alt-new-categoria">Nova Categoria de Motorista *</label>
-        <select id="alt-new-categoria" required>
+        <select id="alt-new-categoria" required><option value="" selected>Selecione</option>
           <option value="particular">Motorista Particular (Atende corridas corporativas via voucher + particulares)</option>
           <option value="empresa">Frota Empresa / Convênio Exclusivo (Apenas corridas corporativas via voucher)</option>
         </select>
@@ -2790,15 +2714,16 @@ function setupAlterationSimModal() {
         dadosAnteriores = { foto_url: currentUser.foto_url || currentUser.avatar_url || "" };
         dadosNovos = { foto_url: newFoto, avatar_url: newFoto };
       } else if (altType === "categoria") {
-        const newCatVal = document.getElementById("alt-new-categoria") ? document.getElementById("alt-new-categoria").value : "particular";
+        const newCatVal = document.getElementById("alt-new-categoria")?.value;
+        if (!["empresa","particular"].includes(newCatVal)) throw new Error("Selecione a modalidade.");
         const isEmp = newCatVal === "empresa";
         dadosAnteriores = {
-          categoria_tipo: currentUser.categoria_tipo || "particular",
-          categoria: currentUser.categoria || "Particular"
+          categoria_tipo: resolveDriverOperationalType(currentUser),
+
         };
         dadosNovos = {
           categoria_tipo: isEmp ? "empresa" : "particular",
-          categoria: isEmp ? "Empresa" : "Particular",
+
           recebe_voucher: true,
           recebe_particular: !isEmp
         };
@@ -2845,33 +2770,8 @@ function setupAlterationSimModal() {
         dadosNovos = { nome: newNome || currentUser.nome || "" };
       }
 
-      const novaSolicitacao = {
-        id: "solic-" + Date.now(),
-        tipo_usuario: userType,
-        usuario_id: userId,
-        usuario_nome: userName,
-        tipo_alteracao: altType,
-        dados_anteriores: dadosAnteriores,
-        dados_novos: dadosNovos,
-        justificativa: just || "Solicitação de atualização via aplicativo",
-        status: "Pendente",
-        created_at: new Date().toISOString()
-      };
-
-      // Marca flag no usuário no cache oficial
-      currentUser.solicitacao_pendente = true;
-      if (userType === "passageiro") {
-        localStorage.setItem("sr_passageiros_cache", JSON.stringify(passageirosCache));
-      } else {
-        localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
-      }
-
-      solicitacoesCache.unshift(novaSolicitacao);
-      localStorage.setItem("sr_solicitacoes_cache", JSON.stringify(solicitacoesCache));
-
-      // Persiste no Supabase
-      if (supabaseClient) {
-        try {
+      try {
+        await requireConfirmedAdmin();
           const insertPayload = {
             tipo_usuario: userType,
             usuario_id: userId,
@@ -2882,12 +2782,14 @@ function setupAlterationSimModal() {
             justificativa: just || "Solicitação de atualização via aplicativo",
             status: "Pendente"
           };
-          await supabaseClient.from("solicitacoes_alteracao").insert([insertPayload]);
-          const targetTable = userType === "passageiro" ? "passageiros" : "motoristas";
-          await supabaseClient.from(targetTable).update({ solicitacao_pendente: true }).eq("id", userId);
-        } catch (dbErr) {
-          console.warn("Aviso ao inserir solicitacao no Supabase:", dbErr.message);
-        }
+        const target = userType === "passageiro" ? "passageiros" : "motoristas";
+        const result = await saveRegistration(target, userId, { solicitacao_pendente: true }, null, { request: insertPayload });
+        solicitacoesCache.unshift(result.request);
+        currentUser.solicitacao_pendente = true;
+      } catch (err) {
+        showNotification(err.message + " Consulte as solicitações antes de repetir.", "error");
+        await loadSolicitacoes();
+        return;
       }
 
       showNotification(`Solicitação enviada com sucesso! Status: "Aguardando aprovação". Os dados oficiais permanecem inalterados até moderação.`, "info");
@@ -2901,51 +2803,15 @@ function setupAlterationSimModal() {
   }
 }
 
-function getInitialSolicitacoesMock() {
-  return [
-    {
-      id: "solic-01",
-      tipo_usuario: "passageiro",
-      usuario_id: "demo-pass-01",
-      usuario_nome: "Ana Beatriz Costa",
-      tipo_alteracao: "empresa",
-      dados_anteriores: {
-        empresa: "Samsung Eletrônica da Amazônia",
-        setor: "Montagem / Produção",
-        matricula: "SAM-8890"
-      },
-      dados_novos: {
-        empresa: "Cal-Comp Indústria da Amazônia",
-        setor: "Engenharia de Processos",
-        matricula: "CC-10442"
-      },
-      justificativa: "Transferência de empresa no polo industrial com início de novo contrato.",
-      status: "Pendente",
-      created_at: new Date(Date.now() - 2 * 3600 * 1000).toISOString()
-    },
-    {
-      id: "solic-02",
-      tipo_usuario: "motorista",
-      usuario_id: "drv-01",
-      usuario_nome: "Silvio Ramos Martins",
-      tipo_alteracao: "veiculo",
-      dados_anteriores: {
-        marca_veiculo: "Toyota",
-        modelo_veiculo: "Corolla XEi",
-        placa_veiculo: "PHA-4E21",
-        cor_veiculo: "Prata"
-      },
-      dados_novos: {
-        marca_veiculo: "Toyota",
-        modelo_veiculo: "Corolla Cross XRE",
-        placa_veiculo: "SRL-9A88",
-        cor_veiculo: "Branco Pérola"
-      },
-      justificativa: "Troca do veículo de atendimento operacional por modelo mais novo.",
-      status: "Pendente",
-      created_at: new Date(Date.now() - 5 * 3600 * 1000).toISOString()
-    }
-  ];
+async function requirePendingRequest(item) {
+  await requireConfirmedAdmin();
+  const { data, error } = await supabaseClient.from("solicitacoes_alteracao")
+    .select("*").eq("id", item.id).eq("status", "Pendente").single();
+  if (error || !data || data.usuario_id !== item.usuario_id ||
+      data.tipo_usuario !== item.tipo_usuario || data.tipo_alteracao !== item.tipo_alteracao ||
+      JSON.stringify(data.dados_novos) !== JSON.stringify(item.dados_novos)) {
+    throw new Error("Solicitação alterada ou indisponível. Atualize a lista.");
+  }
 }
 
 // --- ABA: APROVAÇÕES DE PASSAGEIROS ---
@@ -3060,7 +2926,7 @@ function renderPassengerApprovals() {
   list.forEach((p) => {
     const isPending = p.status === "Pendente";
     const isApproved = p.status === "Aprovado";
-    const photoStatus = p.foto_status || "Pendente";
+    const photoStatus = officialPhotoStatus(p);
     const dateFormatted = p.created_at
       ? new Intl.DateTimeFormat("pt-BR", {
           day: "2-digit",
@@ -3082,7 +2948,7 @@ function renderPassengerApprovals() {
           <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
             <strong>${escapeHtml(p.nome_social || p.nome)}</strong>
             <span class="photo-status-badge ${photoStatus === 'Aprovada' ? 'approved' : photoStatus === 'Rejeitada' ? 'rejected' : 'pending'}">
-              <i class="fas fa-camera"></i> ${photoStatus === 'Aprovada' ? 'Foto Aprovada' : photoStatus === 'Rejeitada' ? 'Foto Reprovada' : 'Foto em Análise'}
+              <i class="fas fa-camera"></i> ${photoStatusText(photoStatus, 'Foto em Análise')}
             </span>
             ${p.solicitacao_pendente ? `<span class="alteration-badge-pending" title="Solicitação de alteração cadastral em análise"><i class="fas fa-file-pen"></i> Alteração em Análise</span>` : ''}
           </div>
@@ -3107,10 +2973,10 @@ function renderPassengerApprovals() {
         </td>
         <td style="padding:14px 16px;">
           ${
-            isApproved
-              ? `<span class="voucher-status-tag unlocked"><i class="fas fa-ticket"></i> Voucher Liberado (Padrão)</span>`
+            passengerVoucherEnabled(p)
+              ? `<span class="voucher-status-tag unlocked"><i class="fas fa-ticket"></i> Voucher Liberado</span>`
               : isPending
-              ? `<span class="voucher-status-tag locked"><i class="fas fa-clock"></i> Em Análise (Apenas PIX)</span>`
+              ? `<span class="voucher-status-tag locked"><i class="fas fa-clock"></i> Em análise</span>`
               : `<span class="voucher-status-tag locked" style="background:#fee2e2; color:#b91c1c; border-color:#fca5a5;"><i class="fas fa-ban"></i> Acesso Bloqueado</span>`
           }
         </td>
@@ -3121,10 +2987,13 @@ function renderPassengerApprovals() {
           <small style="color:var(--ink-soft); display:block; font-size:10px; margin-top:3px;">${dateFormatted}</small>
         </td>
         <td style="padding:14px 16px; text-align:right; white-space:nowrap;">
+          <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; min-height:28px; margin-right:4px;" onclick="viewPassenger('${p.id}')" title="Visualizar cadastro"><i class="fas fa-eye"></i> Visualizar</button>
+          <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; min-height:28px; margin-right:4px;" onclick="editPassenger('${p.id}')" title="Editar cadastro"><i class="fas fa-pen-to-square"></i> Editar</button>
+          ${hasPhotoSubmission(p.id, "passenger") ? `<button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; min-height:28px; margin-right:4px;" onclick="analyzePassengerPhoto('${p.id}')" title="Analisar foto"><i class="fas fa-camera"></i> Analisar Foto</button>` : '<span title="Nenhuma foto submetida">Sem foto</span>'}
           ${
             isPending
               ? `
-              <button class="btn btn-primary" style="padding:5px 11px; font-size:11px; margin-right:4px; width:auto; min-height:30px;" onclick="approvePassenger('${p.id}')" title="Homologar e liberar Voucher Corporativo">
+              <button class="btn btn-primary" style="padding:5px 11px; font-size:11px; margin-right:4px; width:auto; min-height:30px;" onclick="approvePassenger('${p.id}')" title="Homologar">
                 <i class="fas fa-check"></i> Homologar
               </button>
               <button class="btn btn-secondary" style="padding:5px 8px; font-size:11px; min-height:30px; margin-right:4px;" onclick="rejectPassenger('${p.id}')" title="Reprovar">
@@ -3140,7 +3009,7 @@ function renderPassengerApprovals() {
               </button>
               ${
                 !isApproved
-                  ? `<button class="btn btn-primary" style="padding:4px 8px; font-size:11px; width:auto; min-height:28px;" onclick="approvePassenger('${p.id}')">Reativar & Liberar Voucher</button>`
+                  ? `<button class="btn btn-primary" style="padding:4px 8px; font-size:11px; width:auto; min-height:28px;" onclick="approvePassenger('${p.id}')">Reativar cadastro</button>`
                   : ""
               }
             `
@@ -3155,6 +3024,21 @@ function renderPassengerApprovals() {
 }
 
 // --- ABA: PASSAGEIROS HOMOLOGADOS (BASE ATIVA) ---
+function activePassengerCompany(p) {
+  const normalize = value => String(value ?? "").trim().toLowerCase();
+  const company = normalize(p.empresaCadastro);
+  return !!company && empresasCache.some(e => e.active === true &&
+    [normalize(e.name), normalize(e.trade_name)].includes(company));
+}
+
+function passengerVoucherEnabled(p) {
+  const normalize = value => String(value ?? "").trim().toLowerCase();
+  return p.voucher_habilitado === true && p.is_approved === true &&
+    ["aprovado", "approved", "ativo", "active"].includes(normalize(p.status)) &&
+    officialPhotoStatus(p) === "Aprovada" &&
+    activePassengerCompany(p);
+}
+
 function renderPassengersBase() {
   const container = document.getElementById("passengers-container");
   if (!container) return;
@@ -3180,7 +3064,7 @@ function renderPassengersBase() {
   let html = "";
   ativos.forEach((p) => {
     const waLink = buildSafeWhatsAppUrlAdmin(p.telefone);
-    const photoStatus = p.foto_status || "Aprovada";
+    const photoStatus = officialPhotoStatus(p);
 
     html += `
       <div class="driver-card" style="background:var(--white); border:1px solid var(--line); border-radius:var(--radius); padding:18px;">
@@ -3194,9 +3078,9 @@ function renderPassengersBase() {
         </div>
 
         <div style="margin-bottom:10px; display:flex; align-items:center; gap:4px; flex-wrap:wrap;">
-          <span class="voucher-status-tag unlocked"><i class="fas fa-ticket"></i> Voucher Corporativo Liberado</span>
+          <span class="voucher-status-tag ${passengerVoucherEnabled(p) ? "unlocked" : "locked"}"><i class="fas fa-ticket"></i> Voucher Corporativo ${passengerVoucherEnabled(p) ? "Liberado" : "Indisponível"}</span>
           <span class="photo-status-badge ${photoStatus === 'Aprovada' ? 'approved' : photoStatus === 'Rejeitada' ? 'rejected' : 'pending'}">
-            <i class="fas fa-camera"></i> ${photoStatus === 'Aprovada' ? 'Foto Aprovada' : photoStatus === 'Rejeitada' ? 'Foto Reprovada' : 'Foto Pendente'}
+            <i class="fas fa-camera"></i> ${photoStatusText(photoStatus)}
           </span>
           ${p.solicitacao_pendente ? `<span class="alteration-badge-pending" title="Solicitação de alteração cadastral em análise"><i class="fas fa-file-pen"></i> Alteração em Análise</span>` : ''}
         </div>
@@ -3216,6 +3100,10 @@ function renderPassengersBase() {
         <div style="border-top:1px solid var(--line); margin-top:14px; padding-top:10px; display:flex; justify-content:space-between; align-items:center;">
           <small style="color:#788b90; font-size:10px;">Origem: ${escapeHtml(p.origem || "App Passageiro")}</small>
           <div style="display:flex; gap:6px;">
+            <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="viewPassenger('${p.id}')" title="Visualizar cadastro"><i class="fas fa-eye"></i> Visualizar</button>
+            <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="editPassenger('${p.id}')" title="Editar cadastro"><i class="fas fa-pen-to-square"></i> Editar</button>
+            ${hasPhotoSubmission(p.id, "passenger") ? `<button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="analyzePassengerPhoto('${p.id}')" title="Analisar foto"><i class="fas fa-camera"></i> Analisar Foto</button>` : '<span title="Nenhuma foto submetida">Sem foto</span>'}
+            <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="togglePassengerVoucher('${p.id}')" title="${p.voucher_habilitado ? 'Revogar Voucher' : 'Liberar Voucher'}"><i class="fas fa-ticket"></i> ${p.voucher_habilitado ? 'Revogar Voucher' : 'Liberar Voucher'}</button>
             <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="rejectPassenger('${p.id}')" title="Suspender / Desativar acesso ao voucher">
               <i class="fas fa-ban" style="color:#be7b20;"></i> Suspender
             </button>
@@ -3231,6 +3119,46 @@ function renderPassengersBase() {
   container.innerHTML = html;
 }
 
+window.viewPassenger = function(id) {
+  const p = passageirosCache.find(row => String(row.id) === String(id));
+  if (!p) return showNotification("Passageiro não encontrado. Atualize a lista.", "error");
+  const details = [
+    `Nome: ${p.nome_completo || p.nome || "—"}`, `Telefone: ${p.telefone || "—"}`,
+    `CPF: ${p.cpf || "—"}`, `Empresa: ${p.empresa || "—"}`, `Setor: ${p.setor || "—"}`,
+    `Matrícula: ${p.matricula || "—"}`, `Turno: ${p.turno || "—"}`,
+    `Status cadastral: ${p.status || "—"}`, `Status da foto: ${officialPhotoStatus(p)}`
+  ].join("\n");
+  window.alert(details);
+};
+
+window.editPassenger = function(id) {
+  const p = passageirosCache.find(row => String(row.id) === String(id));
+  if (!p) return showNotification("Passageiro não encontrado. Atualize a lista.", "error");
+  const modal = document.getElementById("passenger-modal");
+  if (!modal) return;
+  modal.dataset.editPassengerId = String(p.id);
+  const photoAction = document.getElementById("btn-analyze-passenger-photo");
+  if (photoAction) photoAction.disabled = !hasPhotoSubmission(p.id, "passenger");
+  document.getElementById("passenger-modal-title").textContent = "Editar Passageiro";
+  const intro = modal.querySelector(".eyebrow"); if (intro) intro.textContent = "Edição administrativa";
+  const description = modal.querySelector(".modal-card > p"); if (description) description.textContent = "Altere os campos cadastrais autorizados. O e-mail de autenticação é gerenciado em fluxo próprio e permanece bloqueado aqui.";
+  const fields = {
+    "pass-photo-url": getAvatarUrl(p) || "", "pass-name": p.nome_completo || p.nome || "",
+    "pass-social": p.nome_social || "", "pass-phone": p.telefone || "", "pass-email": p.email || "",
+    "pass-cpf": p.cpf || "", "pass-company": p.empresa || "", "pass-dept": p.setor || "",
+    "pass-registration": p.matricula || "", "pass-shift": p.turno || "", "pass-address": p.endereco || ""
+  };
+  for (const [field, value] of Object.entries(fields)) {
+    const el = document.getElementById(field); if (el) { el.value = value; if (["pass-email", "pass-photo-url"].includes(field)) el.readOnly = true; }
+  }
+  const photoRow = document.querySelector("#passenger-modal .modal-card > div[style*='align-items:center']");
+  if (photoRow) photoRow.hidden = true;
+  const invite = document.getElementById("pass-send-invite");
+  if (invite) { invite.checked = false; invite.disabled = true; invite.closest(".form-group").hidden = true; }
+  const button = document.getElementById("btn-submit-passenger"); if (button) button.innerHTML = '<i class="fas fa-floppy-disk"></i> Salvar alterações';
+  modal.classList.remove("hidden");
+};
+
 // --- FUNÇÕES DE APROVAÇÃO & GESTÃO DE PASSAGEIROS ---
 function generateSafeUUID() {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -3243,16 +3171,43 @@ function generateSafeUUID() {
   });
 }
 
-async function createIsolatedAuthInvite({ email, role, name, phone, extraMeta }) {
+// Reutiliza somente o resultado de Auth da mesma aba e do mesmo administrador.
+const pendingInvites = new Map();
+async function createIsolatedAuthInvite(input) {
+  const {data,error} = await supabaseClient.auth.getUser();
+  if (error || !data?.user?.id || !input.email?.trim()) throw new Error("Confira a sessão e o e-mail do convite.");
+  const key = JSON.stringify([data.user.id,input.role,input.email.trim().toLowerCase()]);
+  let pending = pendingInvites.get(key);
+  if (!pending) {
+    pending = startIsolatedRegistration(input);
+    pendingInvites.set(key,pending);
+    setTimeout(() => { if (pendingInvites.get(key) === pending) pendingInvites.delete(key); }, 900000);
+  }
+  try {
+    const result = await pending;
+    return { ...result, async notify() {
+      try { return await result.notify(); } finally {
+        if (pendingInvites.get(key) === pending) pendingInvites.delete(key);
+      }
+    }};
+  } catch {
+    if (pendingInvites.get(key) === pending) pendingInvites.delete(key);
+    throw new Error("Auth não confirmou uma nova conta. Confira o usuário antes de reenviar. Nenhum ID alternativo foi usado.");
+  }
+}
+
+async function startIsolatedRegistration({ email, role, name, phone, extraMeta }) {
   const cleanEmail = String(email || "").trim().toLowerCase();
   if (!cleanEmail || !window.supabase || !window.SUPABASE_URL || !window.SUPABASE_KEY) {
-    return { userId: null, inviteSent: false, reason: "E-mail ou cliente Auth indisponível" };
+    throw new Error("Cliente Auth indisponível.");
   }
 
-  const resetRedirect =
-    role === "driver"
-      ? `${(window.SR_CONFIG?.APPS?.MOTORISTA?.URL || "https://mobipro-360-mdrg.vercel.app").replace(/\/$/, "")}/atualizar-senha?mode=reset`
-      : `${(window.SR_CONFIG?.APPS?.PASSAGEIRO?.URL || "https://srlogistica-passageiro-main.vercel.app").replace(/\/$/, "")}/redefinir-senha?mode=reset`;
+  const origin = window.SR_CONFIG?.APPS?.[role === 'driver' ? 'MOTORISTA' : 'PASSAGEIRO']?.URL;
+  if (!origin || !supabaseClient || !['driver','passenger'].includes(role)) {
+    throw new Error('Destino de convite não autorizado.');
+  }
+  const resetRedirect = origin + '/auth/callback?flow=recovery';
+  const inviteRedirect = origin + '/auth/callback?flow=invite';
 
   // Cliente isolado sem persistência para NÃO derrubar a sessão atual do administrador
   const inviteClient = window.supabase.createClient(window.SUPABASE_URL, window.SUPABASE_KEY, {
@@ -3263,14 +3218,13 @@ async function createIsolatedAuthInvite({ email, role, name, phone, extraMeta })
     },
   });
 
-  const tempPassword = `${generateSafeUUID()}!Aa9`;
-  let userId = null;
+  const tempPassword = crypto.randomUUID() + "!Aa9";
 
   const { data: signUpData, error: signUpErr } = await inviteClient.auth.signUp({
     email: cleanEmail,
     password: tempPassword,
     options: {
-      emailRedirectTo: resetRedirect,
+      emailRedirectTo: inviteRedirect,
       data: {
         role,
         name,
@@ -3283,78 +3237,51 @@ async function createIsolatedAuthInvite({ email, role, name, phone, extraMeta })
     },
   });
 
-  if (signUpData?.user?.id) {
-    userId = signUpData.user.id;
-  }
-
-  const { error: resetErr } = await inviteClient.auth.resetPasswordForEmail(cleanEmail, {
-    redirectTo: resetRedirect,
-  });
-
-  if (signUpErr && resetErr) {
-    return {
-      userId,
-      inviteSent: false,
-      reason: resetErr.message || signUpErr.message || "Falha ao enviar convite de senha",
-    };
-  }
-
+  const account = signUpData?.user;
+  if (signUpErr || !account?.id || account.email?.trim().toLowerCase() !== cleanEmail ||
+      !Array.isArray(account.identities) || !account.identities.length) throw new Error("Identidade não confirmada.");
+  let notification;
   return {
-    userId,
-    inviteSent: !resetErr,
-    reason: resetErr ? resetErr.message : null,
+    userId: account.id,
+    notify() {
+      if (!account.email_confirmed_at && !signUpData.session) return Promise.resolve(true);
+      notification ??= Promise.resolve().then(() => inviteClient.auth.resetPasswordForEmail(cleanEmail, {
+        redirectTo: resetRedirect
+      })).then(({error}) => !error).catch(() => false);
+      return notification;
+    }
   };
 }
 
 window.approvePassenger = async function (id) {
-  if (!confirm("Deseja homologar o passageiro e liberar o acesso a Voucher Corporativo nas viagens?"))
+  if (!confirm("Deseja homologar o cadastro do passageiro?"))
     return;
 
   try {
-    if (supabaseClient) {
-      const { error: passErr } = await supabaseClient
-        .from("passageiros")
-        .update({
+    await requireConfirmedAdmin();
+    const passenger = passageirosCache.find(p => String(p.id) === String(id));
+    const grantVoucher = !!passenger && activePassengerCompany(passenger) &&
+      confirm("Autorizar também o Voucher Corporativo? Cancelar mantém a homologação sem nova autorização.");
+    const saved = await saveRegistration("passageiros", id, {
+          is_approved: true,
           status: "Aprovado",
-          foto_status: "Aprovada",
-          voucher_habilitado: true,
+          ...(grantVoucher ? { voucher_habilitado: true } : {}),
           updated_at: new Date().toISOString()
-        })
-        .eq("id", id);
-
-      if (passErr && passErr.code !== "PGRST205") {
-        throw passErr;
-      }
-
-      const { error: profErr } = await supabaseClient
-        .from("profiles")
-        .update({
+    }, {
           status: "active",
           is_approved: true,
           approved: true,
-          foto_status: "Aprovada"
-        })
-        .eq("id", id);
-
-      if (profErr && profErr.code !== "PGRST205") {
-        console.warn("Aviso ao sincronizar profile do passageiro:", profErr.message);
-      }
-    }
+    });
 
     // Atualiza cache local apenas após confirmação no banco
     const item = passageirosCache.find((p) => String(p.id) === String(id));
     if (item) {
       item.status = "Aprovado";
-      item.foto_status = "Aprovada";
-      item.voucher_habilitado = true;
+      item.voucher_habilitado = saved.record.voucher_habilitado === true;
       item.updated_at = new Date().toISOString();
     }
-    localStorage.setItem(
-      "sr_passageiros_cache",
-      JSON.stringify(passageirosCache),
-    );
 
-    showNotification("Passageiro homologado com sucesso! Acesso a Voucher Corporativo liberado.", "success");
+    showNotification("Passageiro homologado com sucesso! Consulte a disponibilidade do Voucher no cadastro.", "success");
     await loadPassageiros();
   } catch (err) {
     showNotification("Erro ao homologar passageiro: " + err.message, "error");
@@ -3369,35 +3296,19 @@ window.rejectPassenger = async function (id) {
   if (reason === null) return;
 
   try {
-    if (supabaseClient) {
-      const { error: passErr } = await supabaseClient
-        .from("passageiros")
-        .update({
+    await requireConfirmedAdmin();
+    await saveRegistration("passageiros", id, {
+          is_approved: false,
           status: "Reprovado",
           voucher_habilitado: false,
           motivo_rejeicao: reason,
           updated_at: new Date().toISOString(),
-        })
-        .eq("id", id);
-
-      if (passErr && passErr.code !== "PGRST205") {
-        throw passErr;
-      }
-
-      const { error: profErr } = await supabaseClient
-        .from("profiles")
-        .update({
+    }, {
           status: "blocked",
           is_approved: false,
           approved: false,
           motivo_rejeicao: reason
-        })
-        .eq("id", id);
-
-      if (profErr && profErr.code !== "PGRST205") {
-        console.warn("Aviso ao sincronizar profile reprovado:", profErr.message);
-      }
-    }
+    });
 
     // Atualiza cache local apenas após confirmação no banco
     const item = passageirosCache.find((p) => String(p.id) === String(id));
@@ -3407,10 +3318,6 @@ window.rejectPassenger = async function (id) {
       item.motivo_rejeicao = reason;
       item.updated_at = new Date().toISOString();
     }
-    localStorage.setItem(
-      "sr_passageiros_cache",
-      JSON.stringify(passageirosCache),
-    );
 
     showNotification("Solicitação de passageiro reprovada.", "warning");
     await loadPassageiros();
@@ -3423,26 +3330,35 @@ window.deletePassenger = async function (id) {
   if (!confirm("Deseja realmente excluir este cadastro de passageiro permanentemente?")) return;
 
   try {
-    if (supabaseClient) {
-      const { error } = await supabaseClient
-        .from("passageiros")
-        .delete()
-        .eq("id", id);
-      if (error && error.code !== "PGRST205") throw error;
-    }
+    await requireConfirmedAdmin();
+    const { data: removed, error } = await supabaseClient.from("passageiros").delete().eq("id", id).select("id").single();
+    if (error || removed?.id !== id) throw new Error("Exclusão não confirmada.");
 
     passageirosCache = passageirosCache.filter(
       (p) => String(p.id) !== String(id),
-    );
-    localStorage.setItem(
-      "sr_passageiros_cache",
-      JSON.stringify(passageirosCache),
     );
 
     showNotification("Passageiro excluído com sucesso.", "info");
     await loadPassageiros();
   } catch (err) {
     showNotification("Erro ao excluir passageiro: " + err.message, "error");
+  }
+};
+
+window.togglePassengerVoucher = async function(id) {
+  const p = passageirosCache.find(row => String(row.id) === String(id));
+  if (!p) return showNotification("Passageiro não encontrado.", "error");
+  const enabled = p.voucher_habilitado !== true;
+  if (enabled && !activePassengerCompany(p)) return showNotification("A empresa do passageiro não está ativa para Voucher.", "warning");
+  if (!confirm(`${enabled ? "Liberar" : "Revogar"} o Voucher Corporativo deste passageiro?`)) return;
+  try {
+    await requireConfirmedAdmin();
+    const saved = await saveRegistration("passageiros", id, { voucher_habilitado: enabled, updated_at: new Date().toISOString() });
+    if (saved.record?.voucher_habilitado !== enabled) throw new Error("Persistência do Voucher não confirmada.");
+    await loadPassageiros();
+    showNotification(enabled ? "Voucher liberado." : "Voucher revogado.", "success");
+  } catch (err) {
+    showNotification("Erro ao alterar Voucher: " + err.message, "error");
   }
 };
 
@@ -3462,7 +3378,7 @@ function setupPassengerModal() {
     photoUrlInput.addEventListener("input", (e) => {
       const url = e.target.value.trim();
       if (url) {
-        photoPreview.innerHTML = `<img src="${url}" style="width:100%; height:100%; object-fit:cover; border-radius:50%;" onerror="this.parentElement.innerHTML='<i class=\\'fas fa-user\\'></i>'">`;
+        photoPreview.innerHTML = `<img data-admin-photo="${escapeHtml(url)}" style="width:100%; height:100%; object-fit:cover; border-radius:50%;" onerror="this.parentElement.innerHTML='<i class=\\'fas fa-user\\'></i>'">`;
       } else {
         photoPreview.innerHTML = `<i class="fas fa-user"></i>`;
       }
@@ -3470,6 +3386,17 @@ function setupPassengerModal() {
   }
 
   const openModal = () => {
+    delete modal.dataset.editPassengerId;
+    const photoAction = document.getElementById("btn-analyze-passenger-photo"); if (photoAction) photoAction.disabled = true;
+    form?.reset();
+    document.getElementById("passenger-modal-title").textContent = "Novo Cadastro de Passageiro";
+    const intro = modal?.querySelector(".eyebrow"); if (intro) intro.textContent = "Entrada via App Passageiro";
+    const description = modal?.querySelector(".modal-card > p"); if (description) description.textContent = "Simule a solicitação feita pelo colaborador através do aplicativo para testar a fila de aprovação e homologação de voucher corporativo.";
+    const emailInput = document.getElementById("pass-email"); if (emailInput) emailInput.readOnly = false;
+    const photoInput = document.getElementById("pass-photo-url"); if (photoInput) photoInput.readOnly = false;
+    const photoRow = document.querySelector("#passenger-modal .modal-card > div[style*='align-items:center']"); if (photoRow) photoRow.hidden = false;
+    const invite = document.getElementById("pass-send-invite"); if (invite) { invite.disabled = false; invite.closest(".form-group").hidden = false; }
+    const button = document.getElementById("btn-submit-passenger"); if (button) button.innerHTML = '<i class="fas fa-paper-plane"></i> Enviar Solicitação do Passageiro';
     if (modal) modal.classList.remove("hidden");
     if (feedback) {
       feedback.textContent = "";
@@ -3498,7 +3425,7 @@ function setupPassengerModal() {
       e.preventDefault();
 
       const photoUrl = document.getElementById("pass-photo-url")?.value.trim();
-      const photoStatus = document.getElementById("pass-photo-status")?.value || (photoUrl ? "Aprovada" : "Pendente");
+      const photoStatus = "Pendente";
       const name = document.getElementById("pass-name")?.value.trim();
       const social = document.getElementById("pass-social")?.value.trim();
       const phone = document.getElementById("pass-phone")?.value.trim();
@@ -3506,6 +3433,7 @@ function setupPassengerModal() {
       const cpf = document.getElementById("pass-cpf")?.value.trim();
       const company = document.getElementById("pass-company")?.value.trim();
       const dept = document.getElementById("pass-dept")?.value.trim();
+      const registration = document.getElementById("pass-registration")?.value.trim();
       const shift = document.getElementById("pass-shift")?.value.trim();
       const address = document.getElementById("pass-address")?.value.trim();
       const sendInvite = Boolean(document.getElementById("pass-send-invite")?.checked);
@@ -3524,9 +3452,37 @@ function setupPassengerModal() {
       }
 
       try {
+        await requireConfirmedAdmin();
+        const editId = modal?.dataset.editPassengerId;
+        if (editId) {
+          const current = passageirosCache.find(row => String(row.id) === String(editId));
+          if (!current || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(editId))
+            throw new Error("ID do passageiro incompatível ou cadastro desatualizado.");
+          const candidates = {
+            nome: social || name, nome_social: social || name.split(" ")[0], nome_completo: name,
+            telefone: phone, cpf: cpf || null, empresa: company, setor: dept || null,
+            matricula: registration || null, turno: shift || null, endereco: address || null
+          };
+          const changes = Object.fromEntries(Object.entries(candidates).filter(([key, value]) => current[key] !== value));
+          if (!Object.keys(changes).length) { showNotification("Nenhuma alteração para salvar.", "info"); closeModal(); return; }
+          const { data: profile, error: profileError } = await supabaseClient.from("profiles").select("id,role").eq("id", editId).maybeSingle();
+          if (profileError) throw new Error("Falha ao verificar o vínculo do perfil.");
+          if (profile && profile.role !== "passenger") throw new Error("PROFILE_ROLE_MISMATCH");
+          const profilePatch = profile ? {} : null;
+          if (profilePatch) {
+            if ("nome" in changes) profilePatch.nome = changes.nome;
+            if ("nome_completo" in changes) profilePatch.name = changes.nome_completo;
+            if ("telefone" in changes) profilePatch.phone = profilePatch.telefone = changes.telefone;
+          }
+          await saveRegistration("passageiros", editId, changes, profilePatch && Object.keys(profilePatch).length ? profilePatch : null);
+          await loadPassageiros();
+          showNotification("Cadastro do passageiro atualizado.", "success");
+          closeModal();
+          return;
+        }
         let authUserId = null;
         let inviteResult = { userId: null, inviteSent: false, reason: null };
-        if (sendInvite && email) {
+        if (sendInvite) {
           inviteResult = await createIsolatedAuthInvite({
             email,
             role: "passenger",
@@ -3538,40 +3494,33 @@ function setupPassengerModal() {
         }
 
         const newPassenger = {
-          id: authUserId || generateSafeUUID(),
+          id: sendInvite ? authUserId : generateSafeUUID(),
           foto_url: photoUrl || null,
           avatar_url: photoUrl || null,
           foto_status: photoStatus,
-          payment_preference: "VOUCHER",
+
           voucher_habilitado: false,
+          is_approved: false,
           nome: social || name,
           nome_social: social || name.split(" ")[0],
           nome_completo: name,
-          cpf: cpf || "Não informado",
+          cpf: cpf || null,
           telefone: phone,
           email: email || null,
           empresa: company,
-          setor: dept || "Operações",
-          matricula: shift || "Turno Padrão",
-          turno: shift || "Turno Padrão",
+          setor: dept || null,
+          matricula: registration || null,
+          turno: shift || null,
           endereco: address || null,
           origem: "Painel Admin",
           status: "Pendente",
           created_at: new Date().toISOString(),
         };
 
-        if (supabaseClient) {
-          const { error } = await supabaseClient
-            .from("passageiros")
-            .upsert([newPassenger], { onConflict: "id" });
-          if (error && error.code !== "PGRST205") throw error;
-
-          if (authUserId) {
-            await supabaseClient
-              .from("profiles")
-              .upsert({
-                id: authUserId,
-                role: "passenger",
+        if (!supabaseClient) throw new Error("Conexão indisponível.");
+        {
+          const { id, ...changes } = newPassenger;
+          await saveRegistration("passageiros", id, changes, authUserId ? {
                 name: newPassenger.nome_completo,
                 nome: newPassenger.nome,
                 email: email.toLowerCase(),
@@ -3581,23 +3530,20 @@ function setupPassengerModal() {
                 is_approved: false,
                 approved: false,
                 foto_status: photoStatus,
-              }, { onConflict: "id" });
-          }
+          } : null, { create: true });
         }
 
         // Salva no cache local apenas após persistência real no banco
         passageirosCache.unshift(newPassenger);
-        localStorage.setItem(
-          "sr_passageiros_cache",
-          JSON.stringify(passageirosCache),
-        );
 
+        const requested = sendInvite && await inviteResult.notify();
         if (feedback) {
-          feedback.textContent = inviteResult.inviteSent
-            ? "Cadastro salvo na fila de aprovação e convite de senha enviado por e-mail!"
-            : "Cadastro salvo na fila de aprovação com sucesso!";
-          feedback.className = "feedback-msg success";
+          feedback.textContent = !sendInvite ? "Cadastro salvo para aprovação."
+            : requested ? "Cadastro salvo. Auth aceitou a solicitação de e-mail. Confira o recebimento."
+            : "Cadastro salvo. Envio não confirmado. Use a recuperação de senha no Passageiro.";
+          feedback.className = sendInvite && !requested ? "feedback-msg error" : "feedback-msg success";
         }
+        if (sendInvite && !requested) showNotification("Cadastro salvo. Use a recuperação de senha no Passageiro.", "warning");
 
         form.reset();
         await loadPassageiros();
@@ -3617,35 +3563,102 @@ function setupPassengerModal() {
 }
 
 // --- REGRAS DE DISPATCH E ELEGIBILIDADE POR CATEGORIA ---
-function isVoucherPayment(paymentMethod) {
-  if (!paymentMethod) return true;
-  const method = String(paymentMethod).toLowerCase();
-  return (
-    method.includes("voucher") ||
-    method.includes("convenio") ||
-    method.includes("convênio") ||
-    method.includes("empresa") ||
-    method.includes("corporativo") ||
-    method.includes("fatur")
-  );
+function driverEditPatch(before, after, payload) {
+  if (!before || !before["driver-modal-id"] || before["driver-modal-id"] !== after["driver-modal-id"]) {
+    throw new Error("Reabra o cadastro para editar.");
+  }
+  const groups = {
+    name: ["nome", "nome_social"], "full-name": ["nome_completo"], phone: ["telefone"],
+    cpf: ["cpf"],
+    "category-select": ["categoria_tipo", "recebe_voucher", "recebe_particular"],
+    "car-brand": ["marca_veiculo"], "car-model": ["modelo_veiculo"], "car-plate": ["placa_veiculo"],
+    "car-color": ["cor_veiculo"], "status-select": ["status", "vehicle_status"]
+  };
+  const changes = {};
+  const profile = {};
+  for (const [field, keys] of Object.entries(groups)) {
+    if (before["driver-" + field] === after["driver-" + field]) continue;
+    for (const key of keys) changes[key] = payload[key];
+  }
+  if ("nome" in changes) profile.nome = payload.nome;
+  if ("nome_completo" in changes) profile.name = payload.nome_completo;
+  if ("telefone" in changes) profile.phone = profile.telefone = payload.telefone;
+  if ("foto_url" in changes || "avatar_url" in changes) {
+    changes.foto_status = "Pendente";
+    Object.assign(profile, { foto_url: payload.foto_url, avatar_url: payload.avatar_url, foto_status: "Pendente", photo_status: "pending" });
+  }
+  if ("status" in changes) {
+    profile.approved = profile.is_approved = payload.status === "Aprovado";
+    profile.status = profile.approved ? "active" : payload.status === "Reprovado" ? "blocked" : "pending";
+  }
+  if (Object.keys(changes).length) changes.updated_at = payload.updated_at;
+  return { changes, profile };
+}
+
+function resolveDriverOperationalType(d) {
+  if (d?.recebe_voucher !== true) return null;
+  if (d.categoria_tipo === "empresa" && d.recebe_particular === false) return "empresa";
+  if (d.categoria_tipo === "particular" && d.recebe_particular === true) return "particular";
+  return null;
+}
+
+function isVoucherPayment(value) {
+  return ["voucher", "voucher corporativo"].includes(String(value ?? "").trim().toLowerCase());
 }
 
 function isDriverEligibleForRide(driver, ride) {
-  if (!driver) return false;
-  const isEmpresa = driver.categoria_tipo === "empresa" || driver.categoria === "Empresa";
-  if (!isEmpresa) {
-    // Motorista Particular: recebe OS DOIS (Voucher Corporativo e Corridas Particulares)
-    return true;
-  }
-  // Motorista Frota Empresa: recebe APENAS corridas em Voucher
-  const paymentMethod = typeof ride === "string" ? ride : (ride?.payment_method || "Voucher Corporativo");
-  return isVoucherPayment(paymentMethod);
+  const type = resolveDriverOperationalType(driver);
+  const method = String(typeof ride === "string" ? ride : ride?.payment_method ?? "").trim().toLowerCase();
+  return !!type && (isVoucherPayment(method) || (type === "particular" &&
+    ["pix", "pix direto", "dinheiro", "cartão", "cartão de crédito", "cartao de credito", "cartão de débito", "cartao de debito"].includes(method)));
+}
+
+function validPosition(lat, lng) {
+  return [lat, lng].every(v => v != null && String(v).trim() && Number.isFinite(Number(v))) &&
+    Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(Number(lat) === 0 && Number(lng) === 0);
+}
+
+function hasScheduleConflict(d, ride, agenda = dispatchRidesCache) {
+  const now = Date.now();
+  const start = ride.scheduled_for ? Date.parse(ride.scheduled_for) : now;
+  if (!Number.isFinite(start)) return true;
+  const immediate = start <= now + 30 * 60000;
+  const end = (time, km) => time + ((km > 0 ? Math.ceil(km * 3) : 30) + 15) * 60000;
+  return agenda.some(r => {
+    if ((ride.id && r.id === ride.id) || r.driver_id !== d.id ||
+      (!["ACCEPTED","ARRIVED","IN_PROGRESS","ASSIGNED"].includes(r.status) && r.dispatch_status !== "ASSIGNED_PENDING_CONFIRMATION")) return false;
+    if (!r.scheduled_for) return immediate;
+    const other = Date.parse(r.scheduled_for);
+    return !Number.isFinite(other) || (start < end(other, r.distance_km) && other < end(start, ride.distance_km));
+  });
 }
 
 function getEligibleDriversForRide(ride) {
-  return motoristasCache.filter(
-    (m) => m.status === "Aprovado" && isDriverEligibleForRide(m, ride)
-  );
+  const now = Date.now();
+  const start = ride.scheduled_for ? Date.parse(ride.scheduled_for) : now;
+  if (!Number.isFinite(start)) return [];
+  const immediate = start <= now + 30 * 60000;
+  return motoristasCache.filter(d => {
+    if (!d.id || !["APROVADO", "ATIVO", "APPROVED", "ACTIVE"].includes(String(d.status).trim().toUpperCase()) || !isDriverEligibleForRide(d, ride)) return false;
+    const age = now - Date.parse(d.last_location_at);
+    if (immediate && (d.is_online !== true || d.work_status !== "ONLINE" || d.status_operacional !== "DISPONIVEL" ||
+        !validPosition(d.latitude, d.longitude) || !(age >= 0 && age <= 600000))) return false;
+    return !hasScheduleConflict(d, ride);
+  });
+}
+
+async function verifyDriverSchedule(driverId, ride) {
+  const { data, error, count } = await supabaseClient.from("rides")
+    .select("id,driver_id,status,dispatch_status,scheduled_for,distance_km", { count: "exact" })
+    .eq("driver_id", driverId)
+    .or("status.in.(ACCEPTED,ARRIVED,IN_PROGRESS),dispatch_status.eq.ASSIGNED_PENDING_CONFIRMATION");
+  if (error || !data || count !== data.length) throw new Error("Agenda não confirmada.");
+  if (hasScheduleConflict({ id: driverId }, ride, data)) throw new Error("Conflito na agenda do motorista.");
+}
+
+async function requireConfirmedAdmin() {
+  const { data, error } = await supabaseClient.rpc("is_admin");
+  if (error || data !== true) throw new Error("Acesso administrativo não confirmado.");
 }
 
 // --- ABA: APROVAÇÕES DE MOTORISTAS ---
@@ -3694,8 +3707,8 @@ function renderApprovals() {
     const isPending =
       m.status === "Pendente" || m.vehicle_status === "Pendente";
     const isApproved = m.status === "Aprovado";
-    const isEmpresa = m.categoria_tipo === "empresa" || m.categoria === "Empresa";
-    const photoStatus = m.foto_status || "Pendente";
+    const isEmpresa = resolveDriverOperationalType(m) === "empresa";
+    const photoStatus = officialPhotoStatus(m);
 
     html +=
       '<tr style="border-bottom:1px solid var(--line); font-size:13px;">';
@@ -3708,7 +3721,7 @@ function renderApprovals() {
       escapeHtml(m.nome_social || m.nome) +
       '</strong>' +
       '<span class="photo-status-badge ' + (photoStatus === 'Aprovada' ? 'approved' : photoStatus === 'Rejeitada' ? 'rejected' : 'pending') + '"><i class="fas fa-camera"></i> ' +
-      (photoStatus === 'Aprovada' ? 'Foto OK' : photoStatus === 'Rejeitada' ? 'Foto Reprovada' : 'Foto Pendente') +
+      photoStatusText(photoStatus, 'Foto em Análise') +
       '</span>' +
       (m.solicitacao_pendente ? '<span class="alteration-badge-pending" title="Solicitação de alteração cadastral em análise"><i class="fas fa-file-pen"></i> Alteração em Análise</span>' : '') +
       '</div><small style="color:var(--ink-soft);">' +
@@ -3741,11 +3754,12 @@ function renderApprovals() {
     html +=
       '  <td style="padding:10px; min-width:210px;">' +
       '    <select onchange="changeDriverCategory(\'' + m.id + '\', this.value)" style="width:100%; background:var(--paper); border:1px solid var(--line); border-radius:6px; font-size:11px; padding:5px 6px; font-weight:bold; color:var(--ink); cursor:pointer;">' +
-      '      <option value="particular" ' + (!isEmpresa ? 'selected' : '') + '>👤 Particular (Voucher + Particular)</option>' +
+      '      <option value="" disabled ' + (!resolveDriverOperationalType(m) ? 'selected' : '') + '>Selecione</option>' +
+      '      <option value="particular" ' + (resolveDriverOperationalType(m) === "particular" ? 'selected' : '') + '>👤 Particular (Voucher + Particular)</option>' +
       '      <option value="empresa" ' + (isEmpresa ? 'selected' : '') + '>🏢 Empresa (Apenas Voucher)</option>' +
       '    </select>' +
       '    <div class="driver-rule-badge ' + (isEmpresa ? 'empresa' : 'particular') + '">' +
-      (isEmpresa
+      (!resolveDriverOperationalType(m) ? "Permissões inválidas" : isEmpresa
         ? '<i class="fas fa-building"></i> <strong>Apenas Voucher</strong> (Faturamento Corporativo)'
         : '<i class="fas fa-user-check"></i> <strong>Recebe os Dois</strong> (Voucher e Particulares)') +
       '    </div>' +
@@ -3758,6 +3772,10 @@ function renderApprovals() {
       "</span></td>";
     html += '  <td style="padding:10px; text-align:right; white-space:nowrap;">';
 
+    html += hasPhotoSubmission(m.id, "driver")
+      ? '    <button class="btn btn-secondary" style="padding:5px 8px; font-size:11px; min-height:30px; margin-right:4px;" onclick="analyzeDriverPhoto(\'' + m.id + '\')" title="Analisar foto"><i class="fas fa-camera"></i> Analisar Foto</button>'
+      : '    <span style="margin-right:5px;">Sem foto</span>';
+    html += '    <button class="btn btn-secondary" style="padding:5px 8px; font-size:11px; min-height:30px; margin-right:4px;" onclick="viewDriver(\'' + m.id + '\')" title="Visualizar cadastro"><i class="fas fa-eye"></i> Visualizar</button>';
     html +=
       '    <button class="btn btn-secondary" style="padding:5px 8px; font-size:11px; min-height:30px; margin-right:4px;" onclick="openEditDriverModal(\'' +
       m.id +
@@ -3820,8 +3838,8 @@ function renderDrivers() {
   let html = "";
   for (let i = 0; i < ativos.length; i++) {
     const m = ativos[i];
-    const isEmpresa = m.categoria_tipo === "empresa" || m.categoria === "Empresa";
-    const photoStatus = m.foto_status || "Aprovada";
+    const isEmpresa = resolveDriverOperationalType(m) === "empresa";
+    const photoStatus = officialPhotoStatus(m);
 
     html += `
       <div class="driver-card" style="background:var(--white); border:1px solid var(--line); border-radius:var(--radius); padding:18px;">
@@ -3832,13 +3850,13 @@ function renderDrivers() {
             <small style="font-size:11px; color:var(--ink-soft);">${escapeHtml(m.nome_completo || "")}</small>
           </div>
           <span class="${isEmpresa ? 'tag-category-empresa' : 'tag-category-particular'}">
-            <i class="fas ${isEmpresa ? 'fa-building' : 'fa-user'}"></i> ${isEmpresa ? 'Frota Empresa' : 'Particular'}
+            <i class="fas ${isEmpresa ? 'fa-building' : 'fa-user'}"></i> ${resolveDriverOperationalType(m) ? (isEmpresa ? 'Frota Empresa' : 'Particular') : 'Modalidade pendente'}
           </span>
         </div>
 
         <div style="margin-bottom:8px; display:flex; align-items:center; gap:4px; flex-wrap:wrap;">
           <span class="photo-status-badge ${photoStatus === 'Aprovada' ? 'approved' : photoStatus === 'Rejeitada' ? 'rejected' : 'pending'}">
-            <i class="fas fa-camera"></i> ${photoStatus === 'Aprovada' ? 'Foto Aprovada' : photoStatus === 'Rejeitada' ? 'Foto Reprovada' : 'Foto Pendente'}
+            <i class="fas fa-camera"></i> ${photoStatusText(photoStatus)}
           </span>
           ${m.solicitacao_pendente ? `<span class="alteration-badge-pending" title="Solicitação de alteração cadastral em análise"><i class="fas fa-file-pen"></i> Alteração em Análise</span>` : ''}
         </div>
@@ -3855,12 +3873,13 @@ function renderDrivers() {
           <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px;">
             <span style="font-size:11px; font-weight:bold; color:var(--ink-soft);"><i class="fas fa-tags" style="color:var(--amber);"></i> Categoria:</span>
             <select onchange="changeDriverCategory('${m.id}', this.value)" style="background:var(--white); border:1px solid var(--line); border-radius:6px; font-size:11px; padding:4px 6px; font-weight:bold; color:var(--ink); cursor:pointer;">
-              <option value="particular" ${!isEmpresa ? 'selected' : ''}>👤 Motorista Particular</option>
+              <option value="" disabled ${!resolveDriverOperationalType(m) ? "selected" : ""}>Selecione</option>
+              <option value="particular" ${resolveDriverOperationalType(m) === "particular" ? 'selected' : ''}>👤 Motorista Particular</option>
               <option value="empresa" ${isEmpresa ? 'selected' : ''}>🏢 Frota Empresa / Convênio</option>
             </select>
           </div>
           <div class="driver-rule-badge ${isEmpresa ? 'empresa' : 'particular'}">
-            ${isEmpresa
+            ${!resolveDriverOperationalType(m) ? "Permissões inválidas" : isEmpresa
               ? '<i class="fas fa-building"></i> <strong>Apenas Voucher:</strong> Atende exclusivamente faturamento corporativo.'
               : '<i class="fas fa-user-check"></i> <strong>Recebe os Dois:</strong> Atende Voucher corporativo e corridas particulares.'}
           </div>
@@ -3869,6 +3888,8 @@ function renderDrivers() {
         <div style="border-top:1px solid var(--line); margin-top:14px; padding-top:10px; display:flex; justify-content:space-between; align-items:center;">
           <small style="color:#788b90; font-size:10px;">Status: <strong style="color:var(--green);">Ativo</strong></small>
           <div style="display:flex; gap:6px;">
+            ${hasPhotoSubmission(m.id, "driver") ? `<button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="analyzeDriverPhoto('${m.id}')" title="Analisar foto"><i class="fas fa-camera"></i> Analisar Foto</button>` : '<span title="Nenhuma foto submetida">Sem foto</span>'}
+            <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="viewDriver('${m.id}')" title="Visualizar cadastro"><i class="fas fa-eye"></i> Visualizar</button>
             <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="openEditDriverModal('${m.id}')" title="Editar motorista">
               <i class="fas fa-pen-to-square"></i> Editar
             </button>
@@ -3888,104 +3909,140 @@ function renderDrivers() {
 }
 
 // --- FUNÇÕES DE APROVAÇÃO E GESTÃO DE MOTORISTAS ---
+const pendingDriverCategoryUpdates = new Set();
+
 window.changeDriverCategory = async function (driverId, newCategory) {
+  const id = String(driverId ?? "");
+  const category = String(newCategory ?? "").trim().toLowerCase();
+
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ||
+    !["empresa", "particular"].includes(category)
+  ) {
+    showNotification("Motorista ou modalidade invalida.", "error");
+    return;
+  }
+
+  if (pendingDriverCategoryUpdates.has(id)) return;
+
+  pendingDriverCategoryUpdates.add(id);
+
   try {
-    const isEmpresa = newCategory === "empresa" || newCategory === "Empresa";
-    const catTipo = isEmpresa ? "empresa" : "particular";
-    const catLabel = isEmpresa ? "Frota Corporativa / Empresa" : "Motorista Particular";
-    const ruleLabel = isEmpresa
-      ? "Este motorista agora receberá APENAS corridas em Voucher corporativo."
-      : "Este motorista agora receberá os DOIS tipos de corridas (Voucher e Particulares).";
-
-    // 1. Atualiza no Supabase ANTES de confirmar no cache local
-    if (supabaseClient) {
-      const { error: errFull } = await supabaseClient
-        .from("motoristas")
-        .update({
-          categoria_tipo: catTipo,
-          categoria: isEmpresa ? "Empresa" : "Particular",
-          recebe_voucher: true,
-          recebe_particular: !isEmpresa,
-          updated_at: new Date().toISOString()
-        })
-        .eq("id", driverId);
-
-      if (errFull) {
-        console.warn("Tentando fallback de atualização de categoria:", errFull.message);
-        const { error: errTipo } = await supabaseClient
-          .from("motoristas")
-          .update({ categoria_tipo: catTipo })
-          .eq("id", driverId);
-
-        if (errTipo) {
-          const { error: errCat } = await supabaseClient
-            .from("motoristas")
-            .update({ categoria: isEmpresa ? "Empresa" : "Particular" })
-            .eq("id", driverId);
-          if (errCat) throw errCat;
-        }
-      }
+    if (!supabaseClient) {
+      throw new Error("Supabase indisponivel.");
     }
 
-    // 2. Atualiza cache em memória e LocalStorage apenas após confirmação
-    const item = motoristasCache.find((m) => String(m.id) === String(driverId));
+    const { data: authData, error: authError } =
+      await supabaseClient.auth.getUser();
+
+    if (authError || !authData?.user?.id) {
+      throw new Error("Sessao administrativa invalida.");
+    }
+
+    const { data: authorized, error: adminError } =
+      await supabaseClient.rpc("is_admin");
+
+    if (adminError || authorized !== true) {
+      throw new Error("Operacao administrativa nao autorizada.");
+    }
+
+    const permissions = {
+      categoria_tipo: category,
+      recebe_voucher: true,
+      recebe_particular: category === "particular"
+    };
+
+    const { data: confirmed, error } = await supabaseClient
+      .from("motoristas")
+      .update(permissions)
+      .eq("id", id)
+      .select("id,categoria_tipo,recebe_voucher,recebe_particular")
+      .single();
+
+    if (error) throw error;
+
+    if (
+      !confirmed ||
+      confirmed.id !== id ||
+      confirmed.categoria_tipo !== permissions.categoria_tipo ||
+      confirmed.recebe_voucher !== permissions.recebe_voucher ||
+      confirmed.recebe_particular !== permissions.recebe_particular
+    ) {
+      throw new Error("Persistencia das permissoes nao confirmada.");
+    }
+
+    const { data: currentAuth, error: currentAuthError } =
+      await supabaseClient.auth.getUser();
+
+    if (
+      currentAuthError ||
+      currentAuth?.user?.id !== authData.user.id
+    ) {
+      motoristasCache = [];
+      renderOverviewApprovals();
+      renderApprovals();
+      renderDrivers();
+      return;
+    }
+
+    const item = motoristasCache.find(
+      (m) => String(m.id) === id
+    );
+
     if (item) {
-      item.categoria_tipo = catTipo;
-      item.categoria = isEmpresa ? "Empresa" : "Particular";
-      item.recebe_voucher = true;
-      item.recebe_particular = !isEmpresa;
-      item.updated_at = new Date().toISOString();
+      item.categoria_tipo = confirmed.categoria_tipo;
+      item.recebe_voucher = confirmed.recebe_voucher;
+      item.recebe_particular = confirmed.recebe_particular;
     }
-    localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
 
-    showNotification(`Categoria salva: ${catLabel}! ${ruleLabel}`, "success");
     renderOverviewApprovals();
     renderApprovals();
     renderDrivers();
+
+    showNotification(
+      category === "empresa"
+        ? "Modalidade Empresa confirmada: apenas Voucher."
+        : "Modalidade Particular confirmada. PIX e Voucher conforme elegibilidade.",
+      "success"
+    );
+
   } catch (err) {
-    console.error("Erro ao alterar categoria do motorista:", err);
-    showNotification("Erro ao alterar categoria do motorista: " + err.message, "error");
+    console.error("Erro ao alterar modalidade:", err);
+
+    showNotification(
+      "Nao foi possivel confirmar a modalidade: " +
+      (err.message || "Erro desconhecido"),
+      "error"
+    );
+
+  } finally {
+    pendingDriverCategoryUpdates.delete(id);
   }
 };
 
 window.approveDriver = async function (driverId) {
   if (!confirm("Deseja aprovar / reativar este motorista para a operação?")) return;
   try {
-    if (supabaseClient) {
-      const { error } = await supabaseClient
-        .from("motoristas")
-        .update({
+    await requireConfirmedAdmin();
+    const { data: driver, error } = await supabaseClient.from("motoristas")
+      .select("categoria_tipo,recebe_voucher,recebe_particular").eq("id", driverId).single();
+    if (error || !resolveDriverOperationalType(driver)) throw new Error("Defina a modalidade antes da aprovação.");
+    await saveRegistration("motoristas", driverId, {
           status: "Aprovado",
           vehicle_status: "Aprovado",
-          foto_status: "Aprovada",
           updated_at: new Date().toISOString()
-        })
-        .eq("id", driverId);
-
-      if (error && error.code !== "PGRST205") throw error;
-
-      const { error: profErr } = await supabaseClient
-        .from("profiles")
-        .update({
+    }, {
           status: "active",
           is_approved: true,
           approved: true,
-          foto_status: "Aprovada"
-        })
-        .eq("id", driverId);
-      if (profErr && profErr.code !== "PGRST205") {
-        console.warn("Aviso ao sincronizar profile do motorista:", profErr.message);
-      }
-    }
+    });
 
     const item = motoristasCache.find((m) => String(m.id) === String(driverId));
     if (item) {
       item.status = "Aprovado";
       item.vehicle_status = "Aprovado";
-      item.foto_status = "Aprovada";
       item.updated_at = new Date().toISOString();
     }
-    localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
 
     showNotification("Motorista e foto homologados com sucesso!", "success");
     updateMetrics();
@@ -4000,22 +4057,8 @@ window.approveDriver = async function (driverId) {
 window.rejectDriver = async function (driverId) {
   if (!confirm("Deseja desativar / reprovar este motorista?")) return;
   try {
-    if (supabaseClient) {
-      const { error } = await supabaseClient
-        .from("motoristas")
-        .update({ status: "Reprovado", vehicle_status: "Reprovado", updated_at: new Date().toISOString() })
-        .eq("id", driverId);
-
-      if (error && error.code !== "PGRST205") throw error;
-
-      const { error: profErr } = await supabaseClient
-        .from("profiles")
-        .update({ status: "blocked", is_approved: false, approved: false })
-        .eq("id", driverId);
-      if (profErr && profErr.code !== "PGRST205") {
-        console.warn("Aviso ao sincronizar profile do motorista:", profErr.message);
-      }
-    }
+    await requireConfirmedAdmin();
+    await saveRegistration("motoristas", driverId, {status: "Reprovado", vehicle_status: "Reprovado", updated_at: new Date().toISOString()}, {status: "blocked", is_approved: false, approved: false});
 
     const item = motoristasCache.find((m) => String(m.id) === String(driverId));
     if (item) {
@@ -4023,7 +4066,6 @@ window.rejectDriver = async function (driverId) {
       item.vehicle_status = "Reprovado";
       item.updated_at = new Date().toISOString();
     }
-    localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
 
     showNotification("Motorista desativado/reprovado com sucesso.", "warning");
     updateMetrics();
@@ -4038,19 +4080,13 @@ window.rejectDriver = async function (driverId) {
 window.deleteDriver = async function (driverId) {
   if (!confirm("Deseja realmente excluir este motorista permanentemente do sistema?")) return;
   try {
-    if (supabaseClient) {
-      const { error } = await supabaseClient
-        .from("motoristas")
-        .delete()
-        .eq("id", driverId);
-
-      if (error && error.code !== "PGRST205") throw error;
-    }
+    await requireConfirmedAdmin();
+    const { data: removed, error } = await supabaseClient.from("motoristas").delete().eq("id", driverId).select("id").single();
+    if (error || removed?.id !== driverId) throw new Error("Exclusão não confirmada.");
 
     motoristasCache = motoristasCache.filter(
       (m) => String(m.id) !== String(driverId),
     );
-    localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
 
     showNotification("Motorista excluído com sucesso.", "info");
     updateMetrics();
@@ -4079,13 +4115,16 @@ function setupDriverModal() {
     photoUrlInput.addEventListener("input", (e) => {
       const url = e.target.value.trim();
       if (url) {
-        photoPreview.innerHTML = `<img src="${url}" style="width:100%; height:100%; object-fit:cover; border-radius:50%;" onerror="this.parentElement.innerHTML='<i class=\\'fas fa-id-card\\'></i>'">`;
+        photoPreview.innerHTML = `<img data-admin-photo="${escapeHtml(url)}" style="width:100%; height:100%; object-fit:cover; border-radius:50%;" onerror="this.parentElement.innerHTML='<i class=\\'fas fa-id-card\\'></i>'">`;
       } else {
         photoPreview.innerHTML = `<i class="fas fa-id-card"></i>`;
       }
     });
   }
 
+  const readFields = () => Object.fromEntries(Array.from(form.querySelectorAll("input, select"),
+    field => [field.id, field.value.trim()]));
+  let initialFields;
   const openModal = (driverData = null) => {
     if (!modal) return;
     if (feedback) {
@@ -4106,7 +4145,7 @@ function setupDriverModal() {
       const cpfInput = document.getElementById("driver-cpf");
       if (cpfInput) cpfInput.value = driverData.cpf || "";
       const catSelect = document.getElementById("driver-category-select");
-      if (catSelect) catSelect.value = driverData.categoria_tipo || (driverData.categoria === "Empresa" ? "empresa" : "particular");
+      if (catSelect) catSelect.value = resolveDriverOperationalType(driverData) || "";
       const brandInput = document.getElementById("driver-car-brand");
       if (brandInput) brandInput.value = driverData.marca_veiculo || "";
       const modelInput = document.getElementById("driver-car-model");
@@ -4118,15 +4157,17 @@ function setupDriverModal() {
       const statusSelect = document.getElementById("driver-status-select");
       if (statusSelect) statusSelect.value = driverData.status || "Aprovado";
       const emailInput = document.getElementById("driver-email");
-      if (emailInput) emailInput.value = driverData.email || "";
+      if (emailInput) { emailInput.value = driverData.email || ""; emailInput.readOnly = true; }
 
       const photoUrl = driverData.foto_url || driverData.avatar_url || "";
-      if (photoUrlInput) photoUrlInput.value = photoUrl;
+      if (photoUrlInput) { photoUrlInput.value = photoUrl; photoUrlInput.readOnly = true; }
+      const photoAction = document.getElementById("btn-analyze-driver-photo");
+      if (photoAction) photoAction.disabled = !hasPhotoSubmission(driverData.id, "driver");
       const photoStatusSelect = document.getElementById("driver-photo-status");
-      if (photoStatusSelect) photoStatusSelect.value = driverData.foto_status || "Aprovada";
+      if (photoStatusSelect) { photoStatusSelect.value = officialPhotoStatus(driverData); photoStatusSelect.disabled = true; }
       if (photoPreview) {
         if (photoUrl) {
-          photoPreview.innerHTML = `<img src="${photoUrl}" style="width:100%; height:100%; object-fit:cover; border-radius:50%;" onerror="this.parentElement.innerHTML='<i class=\\'fas fa-id-card\\'></i>'">`;
+          photoPreview.innerHTML = `<img data-admin-photo="${escapeHtml(photoUrl)}" style="width:100%; height:100%; object-fit:cover; border-radius:50%;" onerror="this.parentElement.innerHTML='<i class=\\'fas fa-id-card\\'></i>'">`;
         } else {
           photoPreview.innerHTML = `<i class="fas fa-id-card"></i>`;
         }
@@ -4137,14 +4178,19 @@ function setupDriverModal() {
       const idInput = document.getElementById("driver-modal-id");
       if (idInput) idInput.value = "";
       const catSelect = document.getElementById("driver-category-select");
-      if (catSelect) catSelect.value = "particular";
+      if (catSelect) catSelect.value = "";
       const statusSelect = document.getElementById("driver-status-select");
       if (statusSelect) statusSelect.value = "Aprovado";
+      const emailInput = document.getElementById("driver-email"); if (emailInput) emailInput.readOnly = false;
+      if (photoUrlInput) photoUrlInput.readOnly = false;
+      const photoAction = document.getElementById("btn-analyze-driver-photo"); if (photoAction) photoAction.disabled = true;
       const photoStatusSelect = document.getElementById("driver-photo-status");
-      if (photoStatusSelect) photoStatusSelect.value = "Aprovada";
+      if (photoStatusSelect) { photoStatusSelect.value = "Pendente"; photoStatusSelect.disabled = true; }
       if (photoPreview) photoPreview.innerHTML = `<i class="fas fa-id-card"></i>`;
     }
 
+    initialFields = readFields();
+    document.getElementById("driver-invite-group").hidden = !!driverData;
     modal.classList.remove("hidden");
   };
 
@@ -4166,7 +4212,7 @@ function setupDriverModal() {
       const nomeCompleto = (document.getElementById("driver-full-name")?.value || "").trim();
       const telefone = (document.getElementById("driver-phone")?.value || "").trim();
       const cpf = (document.getElementById("driver-cpf")?.value || "").trim();
-      const catTipo = document.getElementById("driver-category-select")?.value || "particular";
+      const catTipo = document.getElementById("driver-category-select")?.value;
       const isEmpresa = catTipo === "empresa";
       const marca = (document.getElementById("driver-car-brand")?.value || "").trim();
       const modelo = (document.getElementById("driver-car-model")?.value || "").trim();
@@ -4175,23 +4221,24 @@ function setupDriverModal() {
       const status = document.getElementById("driver-status-select")?.value || "Aprovado";
       const email = (document.getElementById("driver-email")?.value || "").trim();
       const photoUrl = (document.getElementById("driver-photo-url")?.value || "").trim();
-      const photoStatus = document.getElementById("driver-photo-status")?.value || (photoUrl ? "Aprovada" : "Pendente");
+      const photoStatus = "Pendente";
 
-      if (!nomeSocial || !telefone) {
-        if (feedback) {
-          feedback.textContent = "Por favor, preencha o nome e o telefone do motorista.";
-          feedback.className = "feedback-msg error";
-        }
+      const before = initialFields;
+      const after = readFields();
+      const sendInvite = !driverId && Boolean(document.getElementById("driver-send-invite")?.checked);
+      const submitBtn = document.getElementById("btn-submit-driver");
+      if (submitBtn?.disabled) return;
+      if (!initialFields || initialFields["driver-modal-id"] !== driverId) {
+        showNotification("Reabra o cadastro para continuar.", "error");
         return;
       }
-
-      const submitBtn = document.getElementById("btn-submit-driver");
       if (submitBtn) {
         submitBtn.disabled = true;
         submitBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Salvando...';
       }
 
       try {
+        await requireConfirmedAdmin();
         const payload = {
           nome: nomeSocial,
           nome_social: nomeSocial,
@@ -4202,7 +4249,7 @@ function setupDriverModal() {
           avatar_url: photoUrl || null,
           foto_status: photoStatus,
           categoria_tipo: catTipo,
-          categoria: isEmpresa ? "Empresa" : "Particular",
+
           recebe_voucher: true,
           recebe_particular: !isEmpresa,
           marca_veiculo: marca,
@@ -4215,27 +4262,34 @@ function setupDriverModal() {
           updated_at: new Date().toISOString()
         };
 
-        if (driverId) {
-          // Atualizar motorista existente
-          if (supabaseClient) {
-            const { error } = await supabaseClient
-              .from("motoristas")
-              .update(payload)
-              .eq("id", driverId);
-            if (error && error.code !== "PGRST205") throw error;
+        const patch = driverId ? driverEditPatch(before, after, payload) : null;
+        if (patch && !Object.keys(patch.changes).length) {
+          showNotification("Nenhuma alteração para salvar.", "success");
+          closeModal();
+          return;
+        }
+        if (!nomeSocial || !telefone) throw new Error("Preencha o nome e o telefone do motorista.");
+        if (!["empresa","particular"].includes(catTipo)) throw new Error("Selecione a modalidade.");
+        if (patch) {
+          const { changes, profile } = patch;
+          if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(driverId)) {
+            throw new Error("Identificador legado incompatível com o UUID da RPC v17.");
           }
-
-          const idx = motoristasCache.findIndex((m) => String(m.id) === String(driverId));
-          if (idx !== -1) {
-            motoristasCache[idx] = { ...motoristasCache[idx], ...payload };
+          let profilePatch = null;
+          if (Object.keys(profile).length) {
+            const { data, error } = await supabaseClient.from("profiles").select("id,role").eq("id", driverId).maybeSingle();
+            if (error) throw new Error("Falha ao verificar o perfil do motorista.");
+            if (data && data.role !== "driver") throw new Error("PROFILE_ROLE_MISMATCH");
+            if (data) profilePatch = profile;
           }
-          localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
-          showNotification(`Motorista ${nomeSocial} atualizado com sucesso!`, "success");
+          const saved = await saveRegistration("motoristas", driverId, changes, profilePatch);
+          const idx = motoristasCache.findIndex(m => String(m.id) === driverId);
+          if (idx !== -1) motoristasCache[idx] = saved.record;
+          showNotification("Motorista atualizado com sucesso!", "success");
         } else {
           // Inserir novo motorista com convite por e-mail opcional e ID compatível com Supabase Auth
-          const sendInvite = Boolean(document.getElementById("driver-send-invite")?.checked);
           let inviteResult = { userId: null, inviteSent: false, reason: null };
-          if (sendInvite && email) {
+          if (sendInvite) {
             inviteResult = await createIsolatedAuthInvite({
               email,
               role: "driver",
@@ -4245,23 +4299,9 @@ function setupDriverModal() {
             });
           }
 
-          let newId = inviteResult.userId || generateSafeUUID();
-          if (supabaseClient) {
-            const { data, error } = await supabaseClient
-              .from("motoristas")
-              .upsert([{ id: newId, ...payload, created_at: new Date().toISOString() }], { onConflict: "id" })
-              .select();
-            if (error && error.code !== "PGRST205") throw error;
-            if (data && data[0]?.id) {
-              newId = data[0].id;
-            }
-
-            if (inviteResult.userId) {
-              await supabaseClient
-                .from("profiles")
-                .upsert({
-                  id: newId,
-                  role: "driver",
+          const newId = sendInvite ? inviteResult.userId : generateSafeUUID();
+          if (!supabaseClient) throw new Error("Conexão indisponível.");
+          const created = await saveRegistration("motoristas", newId, { ...payload, created_at: new Date().toISOString() }, inviteResult.userId ? {
                   name: nomeCompleto || nomeSocial,
                   nome: nomeSocial,
                   email: email.toLowerCase(),
@@ -4271,23 +4311,13 @@ function setupDriverModal() {
                   is_approved: status === "Aprovado",
                   approved: status === "Aprovado",
                   foto_status: photoStatus,
-                }, { onConflict: "id" });
-            }
-          }
-
-          const newDriverObj = {
-            id: newId,
-            ...payload,
-            created_at: new Date().toISOString()
-          };
-          motoristasCache.unshift(newDriverObj);
-          localStorage.setItem("sr_motoristas_cache", JSON.stringify(motoristasCache));
-          showNotification(
-            inviteResult.inviteSent
-              ? `Motorista ${nomeSocial} cadastrado e convite de definição de senha enviado para ${email}!`
-              : `Motorista ${nomeSocial} cadastrado com sucesso! Categoria: ${isEmpresa ? "Frota Empresa (Apenas Voucher)" : "Particular (Voucher + Particular)"}`,
-            "success"
-          );
+          } : null, { create: true });
+          motoristasCache.unshift(created.record);
+          const requested = sendInvite && await inviteResult.notify();
+          showNotification(!sendInvite ? "Motorista cadastrado."
+            : requested ? "Motorista cadastrado. Auth aceitou a solicitação de e-mail. Confira o recebimento."
+            : "Motorista cadastrado. Envio não confirmado. Use a recuperação de senha no Motorista.",
+            sendInvite && !requested ? "warning" : "success");
         }
 
         closeModal();
@@ -4318,70 +4348,14 @@ function setupDriverModal() {
 
 // --- GESTÃO DE EMPRESAS CONVENIADAS ---
 async function loadEmpresas() {
-  const defaultCompanies = [
-    {
-      id: "honda-01",
-      name: "Moto Honda da Amazônia Ltda",
-      trade_name: "Moto Honda",
-      cnpj: "04.337.168/0001-48",
-      contact_person: "Gerência de Transporte / RH",
-      phone: "(92) 2123-4000",
-      email: "transporte@honda.com.br",
-      billing_cycle: "quinzenal",
-      active: true,
-      address: "Av. Torquato Tapajós, Flores, Manaus - AM"
-    },
-    {
-      id: "samsung-02",
-      name: "Samsung Eletrônica da Amazônia Ltda",
-      trade_name: "Samsung PIM",
-      cnpj: "00.280.273/0001-37",
-      contact_person: "Setor de Logística Pessoal",
-      phone: "(92) 4009-1000",
-      email: "logistica@samsung.com.br",
-      billing_cycle: "quinzenal",
-      active: true,
-      address: "Av. dos Oitis, Distrito Industrial II, Manaus - AM"
-    },
-    {
-      id: "yamaha-03",
-      name: "Yamaha Motor da Amazônia Ltda",
-      trade_name: "Yamaha Motor",
-      cnpj: "04.790.877/0001-38",
-      contact_person: "Supervisão de Operações",
-      phone: "(92) 2125-9000",
-      email: "operacoes@yamaha-motor.com.br",
-      billing_cycle: "mensal",
-      active: true,
-      address: "Estrada dos Franceses, Alvorada, Manaus - AM"
-    }
-  ];
-
-  if (!supabaseClient) {
-    const local = localStorage.getItem("sr_empresas_cache");
-    empresasCache = local ? JSON.parse(local) : defaultCompanies;
-    renderEmpresas();
-    return;
-  }
-
+  empresasCache = [];
   try {
-    const { data, error } = await supabaseClient
-      .from("empresas_conveniadas")
-      .select("*")
-      .order("name", { ascending: true });
-
-    if (error) {
-      console.warn("Aviso ao carregar empresas_conveniadas do Supabase:", error.message);
-      const local = localStorage.getItem("sr_empresas_cache");
-      empresasCache = local ? JSON.parse(local) : defaultCompanies;
-    } else {
-      empresasCache = (data && data.length > 0) ? data : defaultCompanies;
-      localStorage.setItem("sr_empresas_cache", JSON.stringify(empresasCache));
-    }
-  } catch (err) {
-    console.error("Erro ao consultar empresas conveniadas:", err);
-    const local = localStorage.getItem("sr_empresas_cache");
-    empresasCache = local ? JSON.parse(local) : defaultCompanies;
+    await requireConfirmedAdmin();
+    const { data, error } = await supabaseClient.from("empresas_conveniadas").select("*").order("name");
+    if (error || !data) throw new Error("Consulta indisponível.");
+    empresasCache = data;
+  } catch {
+    showNotification("Empresas conveniadas indisponíveis.", "error");
   }
 
   const navCount = document.getElementById("nav-companies-count");
@@ -4391,6 +4365,8 @@ async function loadEmpresas() {
 
   updateCompanyFilterOptions();
   renderEmpresas();
+  renderPassengerApprovals();
+  renderPassengersBase();
 }
 
 function setupCompanyFilters() {
@@ -4558,15 +4534,10 @@ function setupCompanyModal() {
       };
 
       try {
+        await requireConfirmedAdmin();
         if (id) {
           // Atualização
-          if (supabaseClient) {
-            const { error } = await supabaseClient
-              .from("empresas_conveniadas")
-              .update(companyData)
-              .eq("id", id);
-            if (error && error.code !== "PGRST205") throw error;
-          }
+          await updateConfirmedRecord("empresas_conveniadas", id, companyData);
 
           const idx = empresasCache.findIndex((c) => String(c.id) === String(id));
           if (idx >= 0) {
@@ -4575,21 +4546,15 @@ function setupCompanyModal() {
           showNotification("Empresa parceira atualizada com sucesso!", "success");
         } else {
           // Inserção
-          const newId = "comp-" + Date.now();
-          const newCompany = { id: newId, created_at: new Date().toISOString(), ...companyData };
+          const newCompany = { ...companyData };
 
-          if (supabaseClient) {
-            const { error } = await supabaseClient
-              .from("empresas_conveniadas")
-              .insert([newCompany]);
-            if (error && error.code !== "PGRST205") throw error;
-          }
+          const { data: saved, error } = await supabaseClient.from("empresas_conveniadas").insert(newCompany).select().single();
+          if (error || !saved?.id) throw new Error("Cadastro da empresa não confirmado.");
 
-          empresasCache.unshift(newCompany);
+          empresasCache.unshift(saved);
           showNotification("Empresa parceira cadastrada com sucesso!", "success");
         }
 
-        localStorage.setItem("sr_empresas_cache", JSON.stringify(empresasCache));
         closeModal();
         await loadEmpresas();
       } catch (err) {
@@ -4630,16 +4595,10 @@ window.toggleCompanyStatus = async function (companyId) {
 
   const newStatus = comp.active === false ? true : false;
   try {
-    if (supabaseClient) {
-      const { error } = await supabaseClient
-        .from("empresas_conveniadas")
-        .update({ active: newStatus, updated_at: new Date().toISOString() })
-        .eq("id", companyId);
-      if (error && error.code !== "PGRST205") throw error;
-    }
+    await requireConfirmedAdmin();
+    await updateConfirmedRecord("empresas_conveniadas", companyId, {active: newStatus, updated_at: new Date().toISOString()});
 
     comp.active = newStatus;
-    localStorage.setItem("sr_empresas_cache", JSON.stringify(empresasCache));
     showNotification(`Status da empresa ${comp.name} alterado para: ${newStatus ? 'Ativo' : 'Inativo'}`, "info");
     renderEmpresas();
   } catch (err) {
@@ -4650,16 +4609,11 @@ window.toggleCompanyStatus = async function (companyId) {
 window.deleteCompany = async function (companyId) {
   if (!confirm("Deseja realmente remover esta empresa parceira do cadastro?")) return;
   try {
-    if (supabaseClient) {
-      const { error } = await supabaseClient
-        .from("empresas_conveniadas")
-        .delete()
-        .eq("id", companyId);
-      if (error && error.code !== "PGRST205") throw error;
-    }
+    await requireConfirmedAdmin();
+    const { data: removed, error } = await supabaseClient.from("empresas_conveniadas").delete().eq("id", companyId).select("id").single();
+    if (error || removed?.id !== companyId) throw new Error("Exclusão não confirmada.");
 
     empresasCache = empresasCache.filter((c) => String(c.id) !== String(companyId));
-    localStorage.setItem("sr_empresas_cache", JSON.stringify(empresasCache));
     showNotification("Empresa parceira excluída com sucesso.", "info");
     await loadEmpresas();
   } catch (err) {
@@ -4989,6 +4943,35 @@ async function loadCorridasReports() {
     }
 
     const raw = ridesData || [];
+    const completedRideIds = raw.filter((ride) => String(ride.status || '').toUpperCase() === 'COMPLETED').map((ride) => ride.id).filter(Boolean);
+    const settlementsByRide = new Map();
+    const earningsByRide = new Map();
+    let settlementSchemaAvailable = true;
+    if (completedRideIds.length) {
+      const { data: settlements, error: settlementError } = await supabaseClient
+        .from('ride_settlements_v17')
+        .select('ride_id,driver_id,original_method,final_method,confirmation,gross,commission,net')
+        .in('ride_id', completedRideIds);
+      if (settlementError) {
+        if (settlementError.code === '42P01' || settlementError.code === 'PGRST205') settlementSchemaAvailable = false;
+        else throw new Error('Liquidações financeiras não puderam ser auditadas.');
+      } else {
+        for (const settlement of settlements || []) {
+          if (settlementsByRide.has(settlement.ride_id)) throw new Error('Liquidação duplicada detectada.');
+          settlementsByRide.set(settlement.ride_id, settlement);
+        }
+        for (let offset = 0; offset < completedRideIds.length; offset += 200) {
+          const ids = completedRideIds.slice(offset, offset + 200);
+          const { data: credits, error: creditError } = await supabaseClient
+            .from('earnings').select('ride_id,driver_id,amount,source').in('ride_id', ids);
+          if (creditError) throw new Error('Créditos financeiros não puderam ser auditados.');
+          for (const credit of credits || []) {
+            if (earningsByRide.has(credit.ride_id)) throw new Error('Crédito duplicado detectado.');
+            earningsByRide.set(credit.ride_id, credit);
+          }
+        }
+      }
+    }
 
     // Mapeamento enriquecido de motoristas
     const driverMap = {};
@@ -5034,7 +5017,17 @@ async function loadCorridasReports() {
 
       const driverName = r.driver_name || dInfo.name || (r.driver_id ? `Motorista (${String(r.driver_id).slice(0, 6)})` : "Motorista SR");
       const driverPhone = r.driver_phone || dInfo.phone || "";
-      const driverVehicle = r.driver_vehicle || dInfo.vehicle || (dInfo.plate ? `Veículo Placa ${dInfo.plate}` : "Veículo Cadastrado");
+      const driverVehicle = r.driver_vehicle || dInfo.vehicle || (dInfo.plate ? `Veículo Placa ${dInfo.plate}` : "Veículo Cadastrado");      const settlement = settlementsByRide.get(r.id);
+      const credit = earningsByRide.get(r.id);
+      const grossCents = Math.round(Number(r.fare_amount) * 100);
+      const feeCents = settlement?.final_method === 'pix' ? Math.round(grossCents * 0.20) : 0;
+      const settlementValid = Boolean(settlement && credit && settlement.driver_id === r.driver_id &&
+        settlement.original_method === r.payment_method && Math.round(Number(settlement.gross) * 100) === grossCents &&
+        Math.round(Number(settlement.commission) * 100) === feeCents && Math.round(Number(settlement.net) * 100) === grossCents - feeCents &&
+        Math.round(Number(credit.amount) * 100) === grossCents - feeCents &&
+        credit.driver_id === r.driver_id && credit.source === (settlement.final_method === 'pix' ? 'pix_v17' : 'voucher_v17') &&
+        settlement.confirmation === (settlement.final_method === 'pix' ? 'manual_driver' : 'verbal_driver') &&
+        (settlement.final_method === 'pix' || (settlement.final_method === 'voucher' && ['voucher','voucher corporativo'].includes(String(r.payment_method || '').trim().toLowerCase()))));
 
       return {
         id: r.id,
@@ -5050,7 +5043,12 @@ async function loadCorridasReports() {
         distance_km: Number(r.distance_km) || 0,
         duration_min: Number(r.duration_min || r.duration_minutes || r.estimated_duration) || 0,
         status: String(r.status || "COMPLETED").toUpperCase(),
-        payment_method: r.payment_method || "Voucher Corporativo",
+        payment_method: r.payment_method || null,
+        final_payment_method: settlement?.final_method || null,
+        financial_confirmation: settlement?.confirmation || null,
+        financial_commission: settlementValid ? feeCents / 100 : null,
+        financial_net: settlementValid ? (grossCents - feeCents) / 100 : null,
+        financial_status: !settlementSchemaAvailable ? "MIGRATION 017 PENDENTE" : !settlement ? "SEM LIQUIDACAO" : settlementValid ? "CONCILIADO" : "DIVERGENCIA",
         passenger_id: r.passenger_id,
         passenger_name: passengerName,
         passenger_phone: passengerPhone,
@@ -5505,7 +5503,8 @@ function renderReportsView() {
   const kpiAvg = document.getElementById("kpi-report-avg");
 
   if (kpiFare) kpiFare.textContent = "R$ " + totalFare.toFixed(2).replace(".", ",");
-  if (kpiFareNote) kpiFareNote.textContent = `${completed.length} corridas faturadas`;
+  const reconciledCommission = completed.filter((ride) => ride.financial_status === "CONCILIADO").reduce((sum, ride) => sum + (ride.financial_commission || 0), 0);
+  if (kpiFareNote) kpiFareNote.textContent = completed.length + " corridas; comissao conciliada R$ " + reconciledCommission.toFixed(2).replace(".", ",");
   if (kpiRides) kpiRides.textContent = String(filtered.length);
   if (kpiRidesNote) kpiRidesNote.textContent = `${filtered.length - completed.length} cancelamentos/pendentes`;
   if (kpiKm) kpiKm.innerHTML = `${totalKm.toFixed(1)} <small style="font-size:14px;">km</small>`;
@@ -5652,7 +5651,8 @@ function renderReportsView() {
           <span style="background:#f1f5f9; padding:3px 6px; border-radius:4px; font-weight:600;">
             ${escapeHtml(r.payment_method)}
           </span>
-        </td>
+                  <small style="display:block; margin-top:4px;">${escapeHtml(r.financial_status || "SEM LIQUIDAÇÃO")}${r.financial_commission == null ? "" : " · Comissão R$ " + r.financial_commission.toFixed(2).replace(".", ",")}</small>
+</td>
 
         <!-- Status -->
         <td style="text-align:center;">
@@ -5924,6 +5924,11 @@ function exportReportsCSV() {
     "Distancia_KM",
     "Duracao_Min",
     "Forma_Pagamento",
+    "Final_Method_017",
+    "Confirmation_017",
+    "Commission_Reconciled_R$",
+    "Net_Reconciled_R$",
+    "Reconciliation_017",
     "Status",
     "Valor_R$",
   ];
@@ -5940,7 +5945,12 @@ function exportReportsCSV() {
     `"${(r.driver_vehicle || "").replace(/"/g, '""')}"`,
     `"${r.distance_km ? r.distance_km.toFixed(1) : 0}"`,
     `"${r.duration_min || 0}"`,
-    `"${r.payment_method || "Voucher"}"`,
+    `"${r.payment_method || ""}"`,
+    `"${r.final_payment_method || ""}"`,
+    `"${r.financial_confirmation || ""}"`,
+    `"${r.financial_commission == null ? "" : r.financial_commission.toFixed(2).replace(".", ",")}"`,
+    `"${r.financial_net == null ? "" : r.financial_net.toFixed(2).replace(".", ",")}"`,
+    `"${r.financial_status || ""}"`,
     `"${r.status}"`,
     `"${r.fare_amount.toFixed(2).replace(".", ",")}"`,
   ]);
@@ -6208,9 +6218,9 @@ async function loadDispatchRides() {
         phone: m.telefone || m.whatsapp || "",
         vehicle: vehicleDesc || "Veículo SR Padrão",
         plate: m.placa_veiculo || "—",
-        category: m.categoria || (m.categoria_tipo === "empresa" ? "Empresa" : "Particular"),
+        category: m.categoria || null,
         status: m.status || "Pendente",
-        is_online: m.is_online === true || m.status_online === "ONLINE" || m.status_operacional === "DISPONIVEL",
+        is_online: m.is_online === true && m.work_status === "ONLINE" && m.status_operacional === "DISPONIVEL",
         latitude: m.latitude || m.lat || null,
         longitude: m.longitude || m.lng || null,
         last_location_at: m.last_location_at || null,
@@ -6232,32 +6242,33 @@ async function loadDispatchRides() {
       const pInfo = passMap[r.passenger_id] || {};
       const dInfo = driverMap[r.driver_id || r.motorista_id] || {};
 
-      const pickupLat = r.pickup_lat || r.pickup_latitude || MANAUS_CENTER_COORDS.lat;
-      const pickupLng = r.pickup_lng || r.pickup_longitude || MANAUS_CENTER_COORDS.lng;
-      const dropoffLat = r.dropoff_lat || r.dropoff_latitude || MANAUS_CENTER_COORDS.lat;
-      const dropoffLng = r.dropoff_lng || r.dropoff_longitude || MANAUS_CENTER_COORDS.lng;
+      const pickupLat = r.pickup_lat ?? r.pickup_latitude ?? null;
+      const pickupLng = r.pickup_lng ?? r.pickup_longitude ?? null;
+      const dropoffLat = r.dropoff_lat ?? r.dropoff_latitude ?? null;
+      const dropoffLng = r.dropoff_lng ?? r.dropoff_longitude ?? null;
 
       return {
         id: r.id,
         code: `#SR-${String(r.id).replace(/-/g, "").slice(0, 6).toUpperCase()}`,
         created_at: r.created_at || new Date().toISOString(),
         scheduled_for: r.scheduled_for || null,
+        dispatch_status: r.dispatch_status,
         dispatch_mode: r.dispatch_mode || "MANUAL",
         reassignment_reason: r.reassignment_reason || null,
         passenger_id: r.passenger_id,
         passenger_name: r.passenger_name || pInfo.name || "Passageiro SR",
         company: r.company || pInfo.company || "SR Convênio",
         passenger_phone: r.passenger_phone || pInfo.phone || "",
-        pickup_address: r.pickup_address || "Manaus / AM",
+        pickup_address: r.pickup_address || "Endereço não informado",
         pickup_lat: pickupLat,
         pickup_lng: pickupLng,
-        dropoff_address: r.dropoff_address || "Manaus / AM",
+        dropoff_address: r.dropoff_address || "Endereço não informado",
         dropoff_lat: dropoffLat,
         dropoff_lng: dropoffLng,
         fare_amount: Number(r.fare_amount || r.valor) || 0,
         distance_km: Number(r.distance_km || r.distancia_km) || 0,
         status: String(r.status || "SEARCHING").toUpperCase(),
-        payment_method: r.payment_method || "Voucher Corporativo",
+        payment_method: r.payment_method || null,
         driver_id: r.driver_id || r.motorista_id || null,
         driver_name: r.driver_name || dInfo.name || null,
         driver_phone: r.driver_phone || dInfo.phone || null,
@@ -6552,7 +6563,7 @@ function initOrUpdateDispatchMap() {
     const lng = Number(d.longitude || d.lng);
     if (!lat || !lng || isNaN(lat) || isNaN(lng)) return;
 
-    const isOnline = d.is_online === true || d.status_online === "ONLINE" || d.status_operacional === "DISPONIVEL";
+    const isOnline = d.is_online === true && d.work_status === "ONLINE" && d.status_operacional === "DISPONIVEL";
     const driverName = d.nome_social || d.nome || d.nome_completo || "Motorista SR";
     const vehicleDesc = `${d.modelo_veiculo || "Veículo"} (${d.placa_veiculo || "SR"})`;
 
@@ -6711,6 +6722,14 @@ function openDispatchAssignModal(rideId, initialMode = "MANUAL") {
   }
 
   modal?.classList.remove("hidden");
+  const schedule = document.getElementById("dispatch-schedule-datetime");
+  if (schedule) {
+    schedule.value = "";
+    schedule.onchange = () => {
+      selectedDriverIdForDispatch = null;
+      renderDriversInDispatchModal({ ...ride, scheduled_for: schedule.value || ride.scheduled_for });
+    };
+  }
   renderDriversInDispatchModal(ride);
 
   if (initialMode === "AUTO") {
@@ -6725,16 +6744,14 @@ function renderDriversInDispatchModal(ride) {
   const listContainer = document.getElementById("dispatch-drivers-list");
   if (!listContainer) return;
 
-  const pickupLat = Number(ride.pickup_lat) || MANAUS_CENTER_COORDS.lat;
-  const pickupLng = Number(ride.pickup_lng) || MANAUS_CENTER_COORDS.lng;
 
-  // Filtra motoristas aprovados e calcula Haversine
-  const eligibleDrivers = motoristasCache
-    .filter((d) => ["Aprovado", "APROVADO", "Ativo", "ATIVO"].includes(d.status))
+  const pickupLat = ride.pickup_lat;
+  const pickupLng = ride.pickup_lng;
+  const eligibleDrivers = getEligibleDriversForRide(ride)
     .map((d) => {
-      const dLat = d.latitude || d.lat;
-      const dLng = d.longitude || d.lng;
-      const dist = calculateHaversineDistance(pickupLat, pickupLng, dLat, dLng);
+      const age = Date.now() - Date.parse(d.last_location_at);
+      const dist = validPosition(pickupLat, pickupLng) && validPosition(d.latitude, d.longitude) && age >= 0 && age <= 600000
+        ? calculateHaversineDistance(+pickupLat, +pickupLng, +d.latitude, +d.longitude) : null;
       const eta = dist != null ? calculateETA(dist) : null;
 
       // Verificação de desatualização (> 10 minutos)
@@ -6750,25 +6767,14 @@ function renderDriversInDispatchModal(ride) {
         }
       }
 
-      // Verificação de conflito de agendamento prévio
-      const hasConflict = dispatchRidesCache.some(
-        (otherRide) =>
-          otherRide.driver_id === d.id &&
-          otherRide.id !== ride.id &&
-          ["ACCEPTED", "ASSIGNED", "IN_PROGRESS"].includes(otherRide.status) &&
-          otherRide.scheduled_for &&
-          ride.scheduled_for &&
-          Math.abs(new Date(otherRide.scheduled_for) - new Date(ride.scheduled_for)) < 45 * 60 * 1000
-      );
-
       return {
         ...d,
         computedDistance: dist,
         computedEta: eta,
         isStaleLocation: isStale,
         lastUpdatedText: lastUpdatedStr,
-        hasScheduleConflict: hasConflict,
-        isOnline: d.is_online === true || d.status_online === "ONLINE" || d.status_operacional === "DISPONIVEL",
+        hasScheduleConflict: hasScheduleConflict(d, ride),
+        isOnline: d.is_online === true && d.work_status === "ONLINE" && d.status_operacional === "DISPONIVEL",
       };
     });
 
@@ -6888,7 +6894,7 @@ function filterDriversInDispatchModal() {
 }
 
 function autoSelectClosestDriver() {
-  const firstItem = document.querySelector("#dispatch-drivers-list .driver-select-item");
+  const firstItem = Array.from(document.querySelectorAll("#dispatch-drivers-list .driver-select-item")).find(el => el.querySelector(".driver-eta-badge"));
   if (firstItem) {
     firstItem.click();
   }
@@ -6928,13 +6934,21 @@ async function confirmDispatchAssignment() {
   }
 
   try {
-    const selectedDriver = motoristasCache.find((d) => d.id === selectedDriverIdForDispatch) || {};
+    await requireConfirmedAdmin();
+    if (!isReassignment && currentDispatchMode === "SCHEDULED" && !scheduleTimeVal && !ride.scheduled_for) throw new Error("Escolha a data do agendamento.");
+    const scheduledFor = !isReassignment && currentDispatchMode === "SCHEDULED" && scheduleTimeVal ? new Date(scheduleTimeVal).toISOString() : ride.scheduled_for ?? null;
+    await loadMotoristas();
+    if (scheduleTimeVal && currentDispatchMode === "SCHEDULED" && Date.parse(scheduledFor) <= Date.now()) throw new Error("Agendamento deve ser futuro.");
+    const selectedDriver = getEligibleDriversForRide({ ...ride, scheduled_for: scheduledFor }).find(d => d.id === selectedDriverIdForDispatch);
+    if (!selectedDriver) throw new Error("Motorista indisponível ou incompatível com a corrida.");
+
     const driverName = selectedDriver.nome_social || selectedDriver.nome || selectedDriver.nome_completo || "Motorista SR";
 
     if (!supabaseClient || typeof supabaseClient.rpc !== "function") {
       throw new Error("Cliente Supabase não inicializado ou sem suporte a chamadas RPC.");
     }
 
+    await verifyDriverSchedule(selectedDriver.id, { ...ride, scheduled_for: scheduledFor });
     let rpcResponse = null;
 
     if (isReassignment) {
@@ -6948,7 +6962,7 @@ async function confirmDispatchAssignment() {
         p_ride_id: selectedDispatchRideId,
         p_driver_id: selectedDriverIdForDispatch,
         p_dispatch_mode: currentDispatchMode,
-        p_scheduled_for: scheduleTimeVal ? new Date(scheduleTimeVal).toISOString() : null,
+        p_scheduled_for: scheduledFor,
       });
     }
 
@@ -7024,10 +7038,14 @@ async function openNewDispatchModal() {
   }
 
   if (driverSelect) {
-    const activeDrivers = (motoristasCache || []).filter(
-      (d) => ["Aprovado", "APROVADO", "Ativo", "ATIVO"].includes(d.status) || d.is_online === true
-    );
-    const driverList = activeDrivers.length > 0 ? activeDrivers : (motoristasCache || []);
+    const refreshDrivers = () => {
+    const payment = document.getElementById("new-ride-payment-method").value;
+    const scheduled = document.getElementById("new-ride-type").value === "SCHEDULED";
+    const when = document.getElementById("new-ride-datetime").value;
+    const driverList = scheduled && !when ? [] : getEligibleDriversForRide({
+      payment_method: payment, scheduled_for: scheduled ? when : null,
+      distance_km: Number(document.getElementById("new-ride-distance").value)
+    });
     driverSelect.innerHTML =
       '<option value="">Deixar em busca (Distribuição Automática / Posterior)</option>' +
       driverList
@@ -7036,6 +7054,11 @@ async function openNewDispatchModal() {
             `<option value="${d.id}">${escapeHTML(d.nome_social || d.nome || d.nome_completo || "Motorista")} • ${escapeHTML(d.modelo_veiculo || "Veículo")} (${escapeHTML(d.placa_veiculo || "—")})</option>`
         )
         .join("");
+    };
+    for (const id of ["new-ride-payment-method","new-ride-type","new-ride-datetime","new-ride-distance"]) {
+      document.getElementById(id).onchange = refreshDrivers;
+    }
+    refreshDrivers();
   }
 
   modal?.classList.remove("hidden");
@@ -7046,10 +7069,10 @@ async function openNewDispatchModal() {
  * Utiliza admin_create_and_dispatch_ride_atomic quando um motorista é pré-selecionado,
  * garantindo lock pessimista e validação de conflitos sem inserção desprotegida.
  */
-async function geocodeAdminAddressOrDefault(addressText, fallbackCoords) {
+async function geocodeAdminAddress(addressText) {
   try {
     const clean = String(addressText || "").trim();
-    if (!clean) return fallbackCoords;
+    if (!clean) return null;
     const query = clean.toLowerCase().includes("manaus") ? clean : `${clean}, Manaus - AM, Brasil`;
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
@@ -7063,30 +7086,29 @@ async function geocodeAdminAddressOrDefault(addressText, fallbackCoords) {
       if (Array.isArray(items) && items[0]) {
         const lat = parseFloat(items[0].lat);
         const lng = parseFloat(items[0].lon);
-        if (!Number.isNaN(lat) && !Number.isNaN(lng)) {
+        if (validPosition(lat, lng)) {
           return { lat, lng };
         }
       }
     }
   } catch (_) {}
-  return fallbackCoords;
+  return null;
 }
 
 async function submitNewDispatchRide() {
   const passengerId = document.getElementById("new-ride-passenger-select")?.value;
-  const paymentMethod = document.getElementById("new-ride-payment-method")?.value || "Voucher Corporativo";
+  const paymentMethod = document.getElementById("new-ride-payment-method")?.value;
   const origin = document.getElementById("new-ride-origin")?.value.trim();
   const destination = document.getElementById("new-ride-destination")?.value.trim();
-  const fare = Number(document.getElementById("new-ride-fare")?.value) || 35.0;
-  const distance = Number(document.getElementById("new-ride-distance")?.value) || 8.5;
+  const fare = Number(document.getElementById("new-ride-fare")?.value);
+  const distance = Number(document.getElementById("new-ride-distance")?.value);
   const type = document.getElementById("new-ride-type")?.value || "IMMEDIATE";
   const datetimeVal = document.getElementById("new-ride-datetime")?.value;
   const preSelectedDriverId = document.getElementById("new-ride-driver-select")?.value || null;
 
   const submitBtn = document.getElementById("btn-submit-new-dispatch");
   const feedback = document.getElementById("new-dispatch-feedback");
-
-  if (!passengerId || !origin || !destination) {
+  if (!paymentMethod || !Number.isFinite(fare) || fare <= 0 || !Number.isFinite(distance) || distance <= 0 || !passengerId || !origin || !destination) {
     alert("Preencha todos os campos obrigatórios.");
     return;
   }
@@ -7105,13 +7127,16 @@ async function submitNewDispatchRide() {
     }
 
     const [pickupCoords, dropoffCoords] = await Promise.all([
-      geocodeAdminAddressOrDefault(origin, MANAUS_CENTER_COORDS),
-      geocodeAdminAddressOrDefault(destination, {
-        lat: MANAUS_CENTER_COORDS.lat + 0.04,
-        lng: MANAUS_CENTER_COORDS.lng + 0.04,
-      }),
+      geocodeAdminAddress(origin), geocodeAdminAddress(destination)
     ]);
+    if (!pickupCoords || !dropoffCoords) throw new Error("Confira as coordenadas dos endereços.");
+    await requireConfirmedAdmin();
+    if (type === "SCHEDULED" && (!scheduledFor || Date.parse(scheduledFor) <= Date.now())) throw new Error("Informe um horário futuro.");
+    if (preSelectedDriverId) await loadMotoristas();
+    if (preSelectedDriverId && !getEligibleDriversForRide({ payment_method: paymentMethod, scheduled_for: scheduledFor, distance_km: distance })
+        .some(d => d.id === preSelectedDriverId)) throw new Error("Motorista indisponível ou incompatível.");
 
+    if (preSelectedDriverId) await verifyDriverSchedule(preSelectedDriverId, { scheduled_for: scheduledFor, distance_km: distance });
     const { data: rpcData, error: rpcErr } = await supabaseClient.rpc("admin_create_and_dispatch_ride_atomic", {
       p_passenger_id: passengerId,
       p_pickup_address: origin,

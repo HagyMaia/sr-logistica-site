@@ -1,16 +1,4 @@
 (() => {
-  const CANONICAL_URL = "https://api.srlogisticatrasporte.com.br";
-  const CANONICAL_KEY =
-    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzk2ODM4NjU0LCJleHAiOjE5NTQ1MTg2NTR9.50W60h5hASVUYwYny4xieYA6giugbagORFkYLCG5Ano";
-
-  const SUPABASE_URL =
-    (typeof window !== "undefined" && (window.SUPABASE_URL || window.NEXT_PUBLIC_SUPABASE_URL)) ||
-    CANONICAL_URL;
-  const SUPABASE_KEY =
-    (typeof window !== "undefined" &&
-      (window.SUPABASE_ANON_KEY || window.NEXT_PUBLIC_SUPABASE_ANON_KEY || window.SUPABASE_KEY)) ||
-    CANONICAL_KEY;
-
   const escapeHTML = (value) => {
     const div = document.createElement("div");
     div.textContent = value ?? "";
@@ -146,11 +134,8 @@
       if (!pwaModal) return;
       const isMotorista = appName === "motorista";
       const appConfig = window.SR_CONFIG?.APPS?.[isMotorista ? "MOTORISTA" : "PASSAGEIRO"];
-      const targetUrl =
-        appConfig?.URL ||
-        (isMotorista
-          ? "https://mobipro-360-mdrg.vercel.app"
-          : "https://srlogistica-passageiro-main.vercel.app");
+      const targetUrl = appConfig?.URL;
+      if (!targetUrl) return;
       const appTitle =
         appConfig?.NAME ||
         (isMotorista
@@ -276,10 +261,11 @@
         if (passFeedback) passFeedback.style.display = "none";
 
         try {
-          const supabase = window._srSupabase || (window.supabase && SUPABASE_KEY ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null);
+          const supabase = window._srSupabase?.supabaseUrl === srCfg.SUPABASE_URL ? window._srSupabase : null;
           if (!supabase || !supabase.auth) throw new Error("Cliente de autenticação indisponível.");
 
-          const passengerAppUrl = srCfg.APPS?.PASSAGEIRO?.URL || "https://srlogistica-passageiro-main.vercel.app";
+          const passengerAppUrl = srCfg.APPS?.PASSAGEIRO?.URL;
+          if (!passengerAppUrl) throw new Error('Destino de cadastro indisponível.');
           const signUpMeta = {
             name: nome,
             nome: nome,
@@ -466,7 +452,7 @@
     }
 
     // Carregamento de Comunicados Públicos do Supabase
-    const supabase = window._srSupabase || (window.supabase && SUPABASE_KEY ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null);
+    const supabase = window._srSupabase?.supabaseUrl === window.SR_CONFIG?.SUPABASE_URL ? window._srSupabase : null;
 
     if (!supabase || !postsContainer) return;
 
