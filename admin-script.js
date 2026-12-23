@@ -2895,6 +2895,7 @@ function renderPassengerApprovals() {
         p.empresa,
         p.setor,
         p.matricula,
+        p.categoria,
       ]
         .filter(Boolean)
         .join(" ")
@@ -3050,7 +3051,7 @@ function renderPassengersBase() {
 
   if (passengerBaseSearchQuery) {
     ativos = ativos.filter((p) => {
-      const full = [p.nome, p.nome_social, p.cpf, p.telefone, p.empresa, p.setor, p.matricula]
+      const full = [p.nome, p.nome_social, p.cpf, p.telefone, p.empresa, p.setor, p.matricula, p.categoria]
         .filter(Boolean)
         .join(" ")
         .toLowerCase();
@@ -3128,7 +3129,7 @@ window.viewPassenger = function(id) {
   const details = [
     `Nome: ${p.nome_completo || p.nome || "—"}`, `Telefone: ${p.telefone || "—"}`,
     `CPF: ${p.cpf || "—"}`, `Empresa: ${p.empresa || "—"}`, `Setor: ${p.setor || "—"}`,
-    `Matrícula: ${p.matricula || "—"}`, `Turno: ${p.turno || "—"}`,
+    `Matrícula: ${p.matricula || "—"}`, `Turno: ${p.turno || "—"}`, `Categoria: ${p.categoria || "—"}`,
     `Status cadastral: ${p.status || "—"}`, `Status da foto: ${officialPhotoStatus(p)}`
   ].join("\n");
   window.alert(details);
@@ -3149,7 +3150,7 @@ window.editPassenger = function(id) {
     "pass-photo-url": getAvatarUrl(p) || "", "pass-name": p.nome_completo || p.nome || "",
     "pass-social": p.nome_social || "", "pass-phone": p.telefone || "", "pass-email": p.email || "",
     "pass-cpf": p.cpf || "", "pass-company": p.empresa || "", "pass-dept": p.setor || "",
-    "pass-registration": p.matricula || "", "pass-shift": p.turno || "", "pass-address": p.endereco || ""
+    "pass-registration": p.matricula || "", "pass-category": p.categoria || "", "pass-shift": p.turno || "", "pass-address": p.endereco || ""
   };
   for (const [field, value] of Object.entries(fields)) {
     const el = document.getElementById(field); if (el) { el.value = value; if (["pass-email", "pass-photo-url"].includes(field)) el.readOnly = true; }
@@ -3437,6 +3438,7 @@ function setupPassengerModal() {
       const company = document.getElementById("pass-company")?.value.trim();
       const dept = document.getElementById("pass-dept")?.value.trim();
       const registration = document.getElementById("pass-registration")?.value.trim();
+      const category = document.getElementById("pass-category")?.value.trim();
       const shift = document.getElementById("pass-shift")?.value.trim();
       const address = document.getElementById("pass-address")?.value.trim();
       const sendInvite = Boolean(document.getElementById("pass-send-invite")?.checked);
@@ -3464,7 +3466,7 @@ function setupPassengerModal() {
           const candidates = {
             nome: social || name, nome_social: social || name.split(" ")[0], nome_completo: name,
             telefone: phone, cpf: cpf || null, empresa: company, setor: dept || null,
-            matricula: registration || null, turno: shift || null, endereco: address || null
+            matricula: registration || null, categoria: category || null, turno: shift || null, endereco: address || null
           };
           const changes = Object.fromEntries(Object.entries(candidates).filter(([key, value]) => current[key] !== value));
           if (!Object.keys(changes).length) { showNotification("Nenhuma alteração para salvar.", "info"); closeModal(); return; }
@@ -3513,6 +3515,7 @@ function setupPassengerModal() {
           empresa: company,
           setor: dept || null,
           matricula: registration || null,
+          categoria: category || null,
           turno: shift || null,
           endereco: address || null,
           origem: "Painel Admin",
