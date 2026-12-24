@@ -1504,7 +1504,7 @@ async function loadPixPayments() {
   const manual = pay.data.manual || [];
   document.getElementById("manual-pix-rows").innerHTML = manual.length
     ? manual.map((r) => `<tr>
-        <td>${when(r.created_at)}</td>
+        <td>${when(r.created_at)}${r.reference ? `<br><small title="Referência do Pix, para conferir no extrato">${escapeHtml(r.reference)}</small>` : ""}</td>
         <td>${escapeHtml(r.passenger_name || "—")}</td>
         <td>${escapeHtml(r.driver_name || "—")}</td>
         <td><strong>${money(r.amount)}</strong></td>
@@ -3969,6 +3969,7 @@ function renderApprovals() {
     html += '  <td style="padding:10px; text-align:right; white-space:nowrap;">';
 
     html += photoActionHTML(m, "driver");
+    html += '    <button class="btn btn-secondary" data-driver-docs="' + m.id + '" style="padding:5px 8px; font-size:11px; min-height:30px; margin-right:4px;" onclick="openDriverDocuments(\'' + m.id + '\')"><i class="fas fa-file-lines"></i> Documentos</button>';
     html += '    <button class="btn btn-secondary" style="padding:5px 8px; font-size:11px; min-height:30px; margin-right:4px;" onclick="viewDriver(\'' + m.id + '\')" title="Visualizar cadastro"><i class="fas fa-eye"></i> Visualizar</button>';
     html +=
       '    <button class="btn btn-secondary" style="padding:5px 8px; font-size:11px; min-height:30px; margin-right:4px;" onclick="openEditDriverModal(\'' +
@@ -4083,6 +4084,7 @@ function renderDrivers() {
           <small style="color:#788b90; font-size:10px;">Status: <strong style="color:var(--green);">Ativo</strong></small>
           <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
             ${photoActionHTML(m, "driver")}
+            <button class="btn btn-secondary" data-driver-docs="${m.id}" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="openDriverDocuments('${m.id}')"><i class="fas fa-file-lines"></i> Documentos</button>
             <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="viewDriver('${m.id}')" title="Visualizar cadastro"><i class="fas fa-eye"></i> Visualizar</button>
             <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="openEditDriverModal('${m.id}')" title="Editar motorista">
               <i class="fas fa-pen-to-square"></i> Editar
@@ -4221,6 +4223,10 @@ window.approveDriver = async function (driverId) {
     const { data: driver, error } = await supabaseClient.from("motoristas")
       .select("categoria_tipo,recebe_voucher,recebe_particular").eq("id", driverId).single();
     if (error || !resolveDriverOperationalType(driver)) throw new Error("Defina a modalidade antes da aprovação.");
+    const docs = await supabaseClient.from("driver_documents").select("type,status").eq("driver_id", driverId);
+    if (docs.error) throw new Error("Não foi possível conferir os documentos.");
+    const missing = ["CNH", "CRLV"].filter((t) => !docs.data.some((d) => d.type === t && d.status === "APPROVED"));
+    if (missing.length && !confirm(`Sem documento aprovado no sistema: ${missing.join(" e ")}. Aprovar assim mesmo?`)) return;
     await saveRegistration("motoristas", driverId, {
           status: "Aprovado",
           vehicle_status: "Aprovado",
@@ -4238,7 +4244,7 @@ window.approveDriver = async function (driverId) {
       item.updated_at = new Date().toISOString();
     }
 
-    showNotification("Motorista e foto homologados com sucesso!", "success");
+    showNotification("Motorista aprovado. A foto e os documentos têm decisão própria.", "success");
     updateMetrics();
     renderOverviewApprovals();
     renderApprovals();
@@ -8044,5 +8050,99 @@ async function executeAdminRoleAction() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Documentos do motorista: bucket privado, link de 2 minutos e decisão só por admin_review_document.
+// ---------------------------------------------------------------------------
+const DOC_LABELS = { CNH: "CNH", CRLV: "CRLV do veículo", PROOF_OF_RESIDENCE: "Comprovante de residência", PROFILE_PICTURE: "Selfie de conferência" };
+const DOC_STATUS = { PENDING: ["Em análise", "pending"], APPROVED: ["Aprovado", "approved"], REJECTED: ["Recusado", "rejected"] };
+const DOC_EVENTS = { SUBMITTED: "Enviado", RESUBMITTED: "Reenviado", APPROVED: "Aprovado", REJECTED: "Recusado" };
 
+function driverDocsModal() {
+  let modal = document.getElementById("driver-docs-modal");
+  if (modal) return modal;
+  document.body.insertAdjacentHTML("beforeend", `<div id="driver-docs-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="driver-docs-title">
+    <div class="modal-card" style="max-width:760px; max-height:92vh; overflow-y:auto;">
+      <button class="modal-close-btn" type="button" aria-label="Fechar modal"><i class="fas fa-xmark"></i></button>
+      <h3 id="driver-docs-title">Documentos do motorista</h3><div id="driver-docs-body"></div></div></div>`);
+  modal = document.getElementById("driver-docs-modal");
+  const close = () => { modal.classList.add("hidden"); document.getElementById("driver-docs-body").innerHTML = ""; if (modal.blob) URL.revokeObjectURL(modal.blob); modal.blob = null; };
+  modal.querySelector(".modal-close-btn").onclick = close;
+  modal.onclick = (e) => { if (e.target === modal) close(); };
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+  return modal;
+}
 
+async function openDriverDocuments(driverId) {
+  const modal = driverDocsModal();
+  const body = document.getElementById("driver-docs-body");
+  const driver = motoristasCache.find((m) => m.id === driverId);
+  document.getElementById("driver-docs-title").textContent = `Documentos de ${driver?.nome || "motorista"}`;
+  body.innerHTML = '<p class="loading-state">Carregando…</p>';
+  modal.classList.remove("hidden");
+  modal.querySelector(".modal-close-btn").focus();
+  const [docs, events] = await Promise.all([
+    supabaseClient.from("driver_documents").select("id,type,file_url,status,rejection_reason,uploaded_at").eq("driver_id", driverId),
+    supabaseClient.from("driver_document_events").select("type,event,reason,actor_id,created_at").eq("driver_id", driverId).order("id", { ascending: false }),
+  ]);
+  if (docs.error || events.error) {
+    body.innerHTML = '<p role="alert">Não foi possível carregar os documentos. Verifique a conexão e o acesso administrativo.</p>';
+    return;
+  }
+  const when = (v) => new Date(v).toLocaleString("pt-BR");
+  body.innerHTML = Object.entries(DOC_LABELS).map(([type, label]) => {
+    const doc = docs.data.find((d) => d.type === type);
+    if (!doc) return `<div style="padding:12px 0; border-bottom:1px solid var(--line);"><strong>${label}</strong><br><small>Não enviado</small></div>`;
+    const [text, tone] = DOC_STATUS[doc.status] || [doc.status, "pending"];
+    return `<div style="padding:12px 0; border-bottom:1px solid var(--line);"><strong>${label}</strong> <span class="status-badge ${tone}">${escapeHtml(text)}</span>
+      <br><small>${when(doc.uploaded_at)}${doc.rejection_reason ? " · " + escapeHtml(doc.rejection_reason) : ""}</small>
+      <div data-doc="${doc.id}" style="margin-top:8px;"><button type="button" class="btn btn-secondary" style="width:auto;">Abrir</button></div></div>`;
+  }).join("") + `<h4 style="margin:16px 0 6px;">Histórico</h4>` + (events.data.length
+    ? "<ul style=\"padding-left:18px;\">" + events.data.map((e) => `<li><small>${when(e.created_at)} · ${escapeHtml(DOC_LABELS[e.type] || e.type)} · ${DOC_EVENTS[e.event] || escapeHtml(e.event)}${e.reason ? ": " + escapeHtml(e.reason) : ""}${e.actor_id && e.actor_id !== driverId ? " · por " + escapeHtml(e.actor_id.slice(0, 8)) : ""}</small></li>`).join("") + "</ul>"
+    : "<p><small>Nenhum envio.</small></p>");
+  for (const doc of docs.data) {
+    const slot = body.querySelector(`[data-doc="${doc.id}"]`);
+    if (slot) slot.querySelector("button").onclick = () => showDriverDocument(slot, doc, driverId);
+  }
+}
+
+async function showDriverDocument(slot, doc, driverId) {
+  const modal = driverDocsModal();
+  slot.textContent = "Abrindo…";
+  try {
+    const { data, error } = await supabaseClient.storage.from("driver-documents").createSignedUrl(doc.file_url, 120);
+    if (error || !data?.signedUrl) throw Error("Arquivo indisponível.");
+    const response = await fetch(data.signedUrl);
+    if (!response.ok) throw Error("Arquivo indisponível.");
+    const bytes = await response.arrayBuffer();
+    // O nome traz o hash do conteúdo: garante que o arquivo exibido é o que foi enviado.
+    const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((n) => n.toString(16).padStart(2, "0")).join("");
+    const [, expected, ext] = doc.file_url.match(/_([a-f0-9]{64})\.(jpg|png|webp|pdf)$/) || [];
+    const head = String.fromCharCode(...new Uint8Array(bytes.slice(0, 12)));
+    const real = head.startsWith("%PDF-") ? "pdf" : head.startsWith("\xff\xd8\xff") ? "jpg" : head.startsWith("\x89PNG") ? "png" : head.startsWith("RIFF") && head.slice(8) === "WEBP" ? "webp" : "";
+    if (hash !== expected || real !== ext) throw Error("O conteúdo do arquivo não confere. Recuse e peça novo envio.");
+    if (modal.blob) URL.revokeObjectURL(modal.blob);
+    modal.blob = URL.createObjectURL(new Blob([bytes], { type: { pdf: "application/pdf", jpg: "image/jpeg", png: "image/png", webp: "image/webp" }[ext] }));
+    slot.innerHTML = ext === "pdf" ? `<iframe title="Documento em PDF" style="width:100%; height:55vh; border:1px solid var(--line);"></iframe>` : `<img alt="Documento enviado" style="max-width:100%; max-height:55vh;">`;
+    slot.firstElementChild.src = modal.blob;
+  } catch (e) {
+    slot.innerHTML = `<p role="alert">${escapeHtml(e.message)}</p>`;
+  }
+  if (doc.status !== "PENDING") return;
+  const opened = Boolean(slot.querySelector("img,iframe"));
+  slot.insertAdjacentHTML("beforeend", `<div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:8px;">
+    ${opened ? '<button type="button" class="btn btn-primary" style="width:auto;" data-ok>Aprovar documento</button>' : ""}
+    <input type="text" maxlength="300" aria-label="Motivo da recusa" placeholder="Motivo da recusa" style="flex:1; min-width:180px;">
+    <button type="button" class="btn btn-secondary" style="width:auto;" data-no>Recusar</button></div>`);
+  const decide = async (approve) => {
+    const input = slot.querySelector("input");
+    const reason = input.value.trim();
+    if (!approve && !reason) { showNotification("Informe o motivo da recusa.", "error"); input.focus(); return; }
+    slot.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+    const { data, error } = await supabaseClient.rpc("admin_review_document", { p_id: doc.id, p_path: doc.file_url, p_approve: approve, p_reason: approve ? null : reason });
+    if (error || !data?.status) showNotification(/STALE_DOCUMENT/.test(error?.message || "") ? "O motorista enviou outro arquivo. Confira a versão atual." : "A decisão não foi salva. Tente novamente.", "error");
+    else showNotification(approve ? "Documento aprovado. O cadastro continua com a própria decisão." : "Documento recusado. O motorista vê o motivo no aplicativo.", "success");
+    openDriverDocuments(driverId);
+  };
+  if (opened) slot.querySelector("[data-ok]").onclick = () => decide(true);
+  slot.querySelector("[data-no]").onclick = () => decide(false);
+}
