@@ -1661,6 +1661,23 @@ function getInitialPassengersMock() {
 }
 
 // --- MOTORISTAS: CARREGAMENTO & CACHE RESILIENTE ---
+// Tudo menos avatar_url: fotos antigas em base64 somam ~5 MB e atrasavam cada despacho.
+const MOTORISTA_COLUNAS = "id,nome,cpf,cnh,marca_veiculo,modelo_veiculo,ano_veiculo,placa_veiculo,status,created_at,work_status,vehicle_status,nome_social,nome_completo,rating,total_rides,cor_veiculo,email,categoria,telefone,phone,categoria_tipo,recebe_voucher,recebe_particular,updated_at,foto_url,foto_status,solicitacao_pendente,pending_personal_data,dados_pessoais_status,pending_company_data,dados_empresa_status,latitude,longitude,lat,lng,last_location_at,is_online,status_operacional,foto_motivo_rejeicao";
+const motoristaFotos = new Map(); // id -> { chave, avatar_url }
+
+// Só busca a foto de quem ainda não tem ou cuja foto oficial mudou.
+async function anexarFotosMotoristas(lista) {
+  const chave = (m) => `${m.foto_status || ""}|${m.foto_url || ""}`;
+  const faltam = lista.filter((m) => motoristaFotos.get(m.id)?.chave !== chave(m)).map((m) => m.id);
+  if (faltam.length) {
+    const { data, error } = await supabaseClient.from("motoristas").select("id,avatar_url").in("id", faltam);
+    if (error) throw error;
+    const chaves = new Map(lista.map((m) => [m.id, chave(m)]));
+    for (const d of data) motoristaFotos.set(d.id, { chave: chaves.get(d.id), avatar_url: d.avatar_url });
+  }
+  return lista.map((m) => ({ ...m, avatar_url: motoristaFotos.get(m.id)?.avatar_url ?? null }));
+}
+
 async function loadMotoristas() {
   // A lista atual permanece utilizável durante a consulta.
   try {
@@ -1684,7 +1701,7 @@ async function loadMotoristas() {
 
     const { data, error } = await supabaseClient
       .from("motoristas")
-      .select("*")
+      .select(MOTORISTA_COLUNAS)
       .order("created_at", { ascending: false });
 
     if (error) throw error;
@@ -1693,7 +1710,7 @@ async function loadMotoristas() {
       throw new Error("Resposta invalida do banco.");
     }
 
-    motoristasCache = data.filter(isOperationalRecord);
+    motoristasCache = await anexarFotosMotoristas(data.filter(isOperationalRecord));
 
   } catch (err) {
     motoristasCache = [];
@@ -2253,6 +2270,7 @@ function renderDiffHTML(oldData, newData, tipoAlt) {
 
 // Confirma a linha modificada no Supabase
 async function saveRegistration(target, id, changes, profile = null, options = {}) {
+  motoristaFotos.delete(id); // a edição pode ter trocado a foto
   const { data, error } = await supabaseClient.rpc("admin_save_registration_v17", {
     p_target: target, p_id: id, p_changes: changes, p_profile: profile,
     p_create: options.create === true, p_review: options.review || null, p_request: options.request || null
@@ -7342,37 +7360,85 @@ async function openNewDispatchModal() {
   modal?.classList.remove("hidden");
 }
 
+// Busca de endereços e estabelecimentos no índice próprio de Manaus (o mesmo do app Passageiro)
+async function searchAdminPlaces(text, limit = 8) {
+  const { data, error } = await supabaseClient.rpc("search_places", { p_q: text, p_limit: limit });
+  if (error) throw error;
+  return data || [];
+}
+
+function adminPlaceAddress(p) {
+  const road = p.kind === "street" ? p.title : [p.title, p.street].filter(Boolean).join(" - ");
+  return `${road}${p.number ? `, nº ${p.number}` : ""}${p.district ? ` - ${p.district}` : ""}, Manaus - AM`;
+}
+
+// O texto escolhido na lista guarda a posição; ao editar o texto, a escolha deixa de valer.
+const adminChosenPlaces = {};
+
+function setupAdminAddressSearch(inputId) {
+  const input = document.getElementById(inputId);
+  if (!input || input.dataset.placeSearch) return;
+  input.dataset.placeSearch = "1";
+  const list = document.createElement("div");
+  list.id = `${inputId}-lista`;
+  list.className = "admin-place-list";
+  list.setAttribute("role", "listbox");
+  list.hidden = true;
+  input.after(list);
+  input.autocomplete = "off";
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-controls", list.id);
+  input.setAttribute("aria-expanded", "false");
+  let timer, seq = 0;
+  const show = (open) => { list.hidden = !open; input.setAttribute("aria-expanded", String(open)); };
+  const note = (text) => { const p = document.createElement("p"); p.textContent = text; list.replaceChildren(p); show(true); };
+  input.addEventListener("input", () => {
+    delete adminChosenPlaces[inputId];
+    clearTimeout(timer);
+    const mine = ++seq, text = input.value.trim();
+    if (text.length < 3) { show(false); return; }
+    timer = setTimeout(async () => {
+      try {
+        const places = await searchAdminPlaces(text);
+        if (mine !== seq) return;
+        if (!places.length) { note("Nenhum endereço encontrado em Manaus. Tente só o nome da rua."); return; }
+        list.replaceChildren(...places.map((p) => {
+          const b = document.createElement("button"), t = document.createElement("strong"), d = document.createElement("small");
+          b.type = "button";
+          b.setAttribute("role", "option");
+          t.textContent = p.kind === "street" && p.number ? `${p.title}, ${p.number}` : p.title;
+          d.textContent = [p.category, p.kind === "place" && p.street ? `${p.street}${p.number ? `, ${p.number}` : ""}` : "", p.district, p.approx ? "posição aproximada" : ""].filter(Boolean).join(" · ");
+          b.append(t, d);
+          b.addEventListener("click", () => {
+            seq++;
+            input.value = adminPlaceAddress(p);
+            adminChosenPlaces[inputId] = { text: input.value, lat: p.lat, lng: p.lng };
+            show(false);
+          });
+          return b;
+        }));
+        show(true);
+      } catch (_) {
+        if (mine === seq) note("A busca de endereços não respondeu. Tente de novo.");
+      }
+    }, 250);
+  });
+  input.addEventListener("keydown", (e) => { if (e.key === "Escape") show(false); if (e.key === "ArrowDown" && !list.hidden) { e.preventDefault(); list.querySelector("button")?.focus(); } });
+  document.addEventListener("click", (e) => { if (!list.contains(e.target) && e.target !== input) show(false); });
+}
+document.addEventListener("DOMContentLoaded", () => ["new-ride-origin", "new-ride-destination"].forEach(setupAdminAddressSearch));
+
+// Só há posição quando a pessoa escolheu um item da lista: o primeiro resultado pode ser outro lugar.
+function chosenAdminPosition(inputId, text) {
+  const chosen = adminChosenPlaces[inputId];
+  return chosen && chosen.text === text && validPosition(chosen.lat, chosen.lng) ? { lat: chosen.lat, lng: chosen.lng } : null;
+}
+
 /**
  * Cria e despacha uma nova corrida pelo painel administrativo
  * Utiliza admin_create_and_dispatch_ride_atomic quando um motorista é pré-selecionado,
  * garantindo lock pessimista e validação de conflitos sem inserção desprotegida.
  */
-async function geocodeAdminAddress(addressText) {
-  try {
-    const clean = String(addressText || "").trim();
-    if (!clean) return null;
-    const query = clean.toLowerCase().includes("manaus") ? clean : `${clean}, Manaus - AM, Brasil`;
-    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
-    const res = await fetch(
-      `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=br&q=${encodeURIComponent(query)}`,
-      { signal: controller ? controller.signal : undefined }
-    );
-    if (timer) clearTimeout(timer);
-    if (res && res.ok) {
-      const items = await res.json();
-      if (Array.isArray(items) && items[0]) {
-        const lat = parseFloat(items[0].lat);
-        const lng = parseFloat(items[0].lon);
-        if (validPosition(lat, lng)) {
-          return { lat, lng };
-        }
-      }
-    }
-  } catch (_) {}
-  return null;
-}
-
 async function submitNewDispatchRide() {
   const passengerId = document.getElementById("new-ride-passenger-select")?.value;
   const paymentMethod = document.getElementById("new-ride-payment-method")?.value;
@@ -7404,10 +7470,9 @@ async function submitNewDispatchRide() {
       throw new Error("Cliente Supabase não inicializado ou sem suporte a chamadas RPC.");
     }
 
-    const [pickupCoords, dropoffCoords] = await Promise.all([
-      geocodeAdminAddress(origin), geocodeAdminAddress(destination)
-    ]);
-    if (!pickupCoords || !dropoffCoords) throw new Error("Confira as coordenadas dos endereços.");
+    const pickupCoords = chosenAdminPosition("new-ride-origin", origin);
+    const dropoffCoords = chosenAdminPosition("new-ride-destination", destination);
+    if (!pickupCoords || !dropoffCoords) throw new Error(`Escolha o endereço de ${pickupCoords ? "destino" : "embarque"} na lista de sugestões.`);
     await requireConfirmedAdmin();
     if (type === "SCHEDULED" && (!scheduledFor || Date.parse(scheduledFor) <= Date.now())) throw new Error("Informe um horário futuro.");
     if (preSelectedDriverId) await loadMotoristas();

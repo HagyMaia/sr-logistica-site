@@ -1,0 +1,5 @@
+*.sql
+docs
+.agents
+.claude
+skills-lock.json

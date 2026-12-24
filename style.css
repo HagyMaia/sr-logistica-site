@@ -1333,7 +1333,8 @@ footer {
     min-height: 680px;
   }
   .hero-content {
-    height: 680px;
+    height: auto;
+    padding-top: 34px;
   }
   .hero-shade {
     background: linear-gradient(0deg, rgba(12, 34, 44, 0.97) 0%, rgba(12, 34, 44, 0.62) 75%, rgba(12, 34, 44, 0.3) 100%);
@@ -1354,10 +1355,9 @@ footer {
     text-align: center;
   }
   .hero-foot {
-    bottom: 23px;
-    font-size: 7px;
-    left: 20px;
-    right: 20px;
+    font-size: 9px;
+    margin: 24px 0 20px;
+    position: static;
   }
   .route-line {
     margin: 0 8px;

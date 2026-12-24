@@ -543,3 +543,12 @@ textarea { min-height: 125px; resize: vertical; }
 
 
 
+
+/* Sugestões de endereço no despacho */
+.admin-place-list { margin-top: 4px; max-height: 264px; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--white); }
+.admin-place-list button { display: grid; gap: 2px; width: 100%; padding: 10px 12px; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--ink); text-align: left; font: inherit; cursor: pointer; }
+.admin-place-list button:last-child { border-bottom: 0; }
+.admin-place-list button:hover, .admin-place-list button:focus-visible { background: var(--amber-soft); outline: none; }
+.admin-place-list strong { font-size: 14px; }
+.admin-place-list small { font-size: 12px; color: var(--ink-soft); }
+.admin-place-list p { margin: 0; padding: 10px 12px; font-size: 13px; color: var(--ink-soft); }
