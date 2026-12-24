@@ -51,6 +51,9 @@ textarea { min-height: 125px; resize: vertical; }
 .form-actions { align-items: center; display: flex; flex-direction: column; gap: 16px; margin-top: 24px; }
 .btn { align-items: center; border: 0; border-radius: 8px; display: inline-flex; font-size: 12px; font-weight: 800; gap: 9px; justify-content: center; min-height: 43px; padding: 0 18px; transition: transform .2s, background .2s, box-shadow .2s; }
 .btn:hover { transform: translateY(-1px); }.btn-primary { background: var(--amber); box-shadow: 0 7px 16px rgba(229,168,59,.18); color: var(--navy); width: 100%; }.btn-primary:hover { background: #f0b64b; }.btn-secondary { background: var(--white); border: 1px solid var(--line); color: var(--ink); }.btn-secondary:hover { border-color: var(--green); color: var(--green); }
+/* Botão oficial do Google: fundo branco e contorno próprios, iguais nos modos claro e escuro do aparelho. */
+.btn-google { background: #fff; border: 1px solid #747775; color: #1f1f1f; color-scheme: light; font-size: 14px; font-weight: 600; min-height: 44px; width: 100%; }.btn-google:hover { background: #f8faff; }.btn-google:disabled { cursor: wait; opacity: .65; transform: none; }.btn-google:focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
+.login-or { align-items: center; color: var(--ink-soft); display: flex; font-size: 12px; gap: 12px; width: 100%; }.login-or::before, .login-or::after { background: var(--line); content: ""; flex: 1; height: 1px; }
 .forgot-link, .text-link { color: var(--green); font-size: 12px; font-weight: 800; text-decoration: none; }.forgot-link:hover, .text-link:hover { text-decoration: underline; }
 .feedback-msg { font-size: 12px; margin-top: 12px; text-align: center; }.feedback-msg.error { color: var(--red); }.feedback-msg.success { color: var(--green); }.feedback-msg.info { color: var(--ink-soft); }
 

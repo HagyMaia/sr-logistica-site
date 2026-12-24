@@ -167,6 +167,7 @@ function initAdmin() {
   setupAdminsModule();
   setupPasswordToggles();
   setupLoginForm();
+  setupGoogleLogin();
   setupForgotPasswordModal();
   setupResetPasswordModal();
   setupSecurityForm();
@@ -625,9 +626,13 @@ function setupPhotoModal() {
 
 // --- AUTENTICAÇÃO E CONTROLE DE ACESSO ---
 let isResetPasswordMode = false;
+let adminCheckFailed = false;
+const NOT_ADMIN_MESSAGE =
+  "Esta conta não possui permissão para acessar o painel administrativo da SR Logística.";
 
 // Validação soberana de privilégios administrativos no PostgreSQL (get_my_admin_role / is_admin)
 async function checkUserIsAdmin(user) {
+  adminCheckFailed = false;
   currentAdminRole = "none";
   currentAdminUserId = user?.id || null;
   if (!user || !user.id || !supabaseClient) return false;
@@ -654,6 +659,7 @@ async function checkUserIsAdmin(user) {
 
       if (!isMissingRpc) {
         console.warn("[Admin Auth] RPC get_my_admin_role retornou erro:", roleError.message);
+        adminCheckFailed = true;
         return false;
       }
     }
@@ -666,12 +672,112 @@ async function checkUserIsAdmin(user) {
     }
 
     currentAdminRole = "none";
+    adminCheckFailed = Boolean(rpcError);
 
     return false;
   } catch (err) {
+    adminCheckFailed = true;
     console.error("[Admin Auth] Erro ao validar papel de administrador:", err);
     return false;
   }
+}
+
+// Libera o painel somente depois que o banco confirma a permissão desta conta.
+// Recusar encerra só a sessão do Admin: a mesma conta continua aberta nos aplicativos.
+let adminEntry = null;
+function enterWithSession(user) {
+  if (adminEntry?.id === user.id) return adminEntry.done;
+  const entry = { id: user.id };
+  entry.done = (async () => {
+    if (await checkUserIsAdmin(user)) {
+      showLoginFeedback("", "");
+      updateAdminUserUI(user);
+      showDashboard();
+      return true;
+    }
+    const message = adminCheckFailed
+      ? "Não foi possível confirmar sua permissão agora. Verifique a internet e entre novamente."
+      : NOT_ADMIN_MESSAGE;
+    await supabaseClient.auth.signOut({ scope: "local" });
+    showLogin();
+    showLoginFeedback(message, "error");
+    return false;
+  })().finally(() => {
+    if (adminEntry === entry) adminEntry = null;
+  });
+  adminEntry = entry;
+  return entry.done;
+}
+
+// Entrada pelo Google. Só identifica a pessoa; quem autoriza é o banco, em enterWithSession.
+const GOOGLE_PENDING_KEY = "sr-admin-google";
+function setGoogleBusy(busy) {
+  const btn = document.getElementById("btn-google");
+  const submit = document.querySelector('#login-form button[type="submit"]');
+  if (btn) {
+    btn.disabled = busy;
+    btn.setAttribute("aria-busy", String(busy));
+    btn.querySelector("span").textContent = busy ? "Conectando ao Google…" : "Continuar com Google";
+  }
+  if (submit) submit.disabled = busy;
+}
+
+function setupGoogleLogin() {
+  const btn = document.getElementById("btn-google");
+  if (!btn) return;
+  btn.addEventListener("click", async () => {
+    if (!supabaseClient?.auth) {
+      showLoginFeedback("Erro de conexão. Recarregue a página.", "error");
+      return;
+    }
+    setGoogleBusy(true);
+    showLoginFeedback("", "");
+    try {
+      sessionStorage.setItem(GOOGLE_PENDING_KEY, "1");
+      const { error } = await supabaseClient.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo: window.location.origin + "/admin.html",
+          queryParams: { prompt: "select_account" },
+        },
+      });
+      if (error) throw error;
+    } catch (err) {
+      console.error("[Admin Auth] Erro ao abrir o Google:", err);
+      sessionStorage.removeItem(GOOGLE_PENDING_KEY);
+      setGoogleBusy(false);
+      showLoginFeedback("Não foi possível abrir o Google. Tente novamente.", "error");
+    }
+  });
+  // Voltar do Google pelo botão do navegador restaura a página com o botão ainda ocupado.
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted) {
+      sessionStorage.removeItem(GOOGLE_PENDING_KEY);
+      setGoogleBusy(false);
+    }
+  });
+}
+
+// Trata cancelamento e falha devolvidos na URL. Retorna true quando houve erro.
+function handleGoogleReturn() {
+  const pending = sessionStorage.getItem(GOOGLE_PENDING_KEY);
+  sessionStorage.removeItem(GOOGLE_PENDING_KEY);
+  const query = new URLSearchParams(window.location.search);
+  const hash = new URLSearchParams(window.location.hash.slice(1));
+  const error = query.get("error") || hash.get("error");
+  if (!error || query.get("mode") === "reset") {
+    if (pending && hash.has("access_token")) showLoginFeedback("Verificando permissão…", "info");
+    return false;
+  }
+  window.history.replaceState(null, "", window.location.pathname);
+  showLogin();
+  showLoginFeedback(
+    error === "access_denied"
+      ? "Entrada com Google cancelada."
+      : "O Google não concluiu a entrada. Tente novamente ou use e-mail e senha.",
+    error === "access_denied" ? "info" : "error",
+  );
+  return true;
 }
 
 // Detecção de token de recuperação na URL (Implicit Hash ou PKCE Code)
@@ -683,7 +789,7 @@ function checkUrlForRecoveryToken() {
     hash.includes("type=recovery") ||
     search.includes("type=recovery") ||
     search.includes("mode=reset") ||
-    (search.includes("code=") && !hash.includes("#overview"))
+    (new URLSearchParams(search).has("code") && !hash.includes("#overview"))
   ) {
     console.log("[Admin Auth] Token de recuperação de senha detectado na URL.");
     isResetPasswordMode = true;
@@ -696,7 +802,8 @@ function checkUrlForRecoveryToken() {
 
 // Checagem de sessão ativa com validação de admin
 async function checkSession() {
-  if (checkUrlForRecoveryToken()) {
+  const googleFailed = handleGoogleReturn();
+  if (!googleFailed && checkUrlForRecoveryToken()) {
     return;
   }
 
@@ -714,18 +821,7 @@ async function checkSession() {
     }
     if (data && data.session) {
       if (isResetPasswordMode) return;
-      const isAdmin = await checkUserIsAdmin(data.session.user);
-      if (isAdmin) {
-        updateAdminUserUI(data.session.user);
-        showDashboard();
-      } else {
-        await supabaseClient.auth.signOut();
-        showLoginFeedback(
-          "Acesso negado: esta conta não possui permissão de administrador.",
-          "error",
-        );
-        showLogin();
-      }
+      await enterWithSession(data.session.user);
     } else {
       showLogin();
     }
@@ -751,18 +847,10 @@ function setupAuthStateListener() {
 
     if (session) {
       if (isResetPasswordMode) return;
-      const isAdmin = await checkUserIsAdmin(session.user);
-      if (isAdmin) {
-        updateAdminUserUI(session.user);
-        showDashboard();
-      } else {
-        await supabaseClient.auth.signOut();
-        showLoginFeedback(
-          "Acesso restrito: esta conta não possui privilégios de administrador.",
-          "error",
-        );
-        showLogin();
-      }
+      // Fora do evento: chamar a API aqui dentro prenderia o cliente de autenticação.
+      setTimeout(() => {
+        if (!isResetPasswordMode) enterWithSession(session.user);
+      }, 0);
     } else if (event === "SIGNED_OUT") {
       showLogin();
     }
@@ -1225,19 +1313,7 @@ function setupLoginForm() {
         }
 
         // Validação de segurança rigorosa: apenas role admin tem acesso
-        const isAdmin = await checkUserIsAdmin(data.user);
-        if (!isAdmin) {
-          await supabaseClient.auth.signOut();
-          showLoginFeedback(
-            "Acesso restrito. Esta conta não possui privilégios de administrador.",
-            "error",
-          );
-          return;
-        }
-
-        showLoginFeedback("", "");
-        updateAdminUserUI(data.user);
-        showDashboard();
+        await enterWithSession(data.user);
       } catch (err) {
         console.error("[Admin Auth] Erro no login:", err);
         let msg = "Credenciais inválidas. Verifique seu e-mail e senha.";
@@ -1273,7 +1349,7 @@ function setupLoginForm() {
       e.preventDefault();
       try {
         if (supabaseClient && supabaseClient.auth) {
-          await supabaseClient.auth.signOut();
+          await supabaseClient.auth.signOut({ scope: "local" });
         }
       } catch (err) {
         console.warn("Erro ao deslogar:", err);
