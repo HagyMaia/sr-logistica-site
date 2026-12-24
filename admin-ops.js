@@ -7,7 +7,7 @@
   const icon = (n) => `<i class="fas fa-${n}" aria-hidden="true"></i>`;
   const STATES = { ok: "Disponível", warn: "Ocioso", crit: "Muito ocioso", ride: "Em corrida", stale: "Sem comunicação", paused: "Em pausa", offline: "Offline", blocked: "Bloqueado ou pendente" };
   const RIDES = { SEARCHING: "Aguardando motorista", ACCEPTED: "A caminho do embarque", ARRIVED: "No embarque", IN_PROGRESS: "Em viagem" };
-  const ALERTS = { idle: ["hourglass-half", "Motorista ocioso"], stale: ["signal", "Motorista sem comunicação"], waiting: ["person-circle-question", "Corrida aguardando motorista"], scheduled: ["calendar-xmark", "Agendamento próximo sem motorista"], document: ["file-circle-exclamation", "Documento aguardando análise"], payment: ["money-bill-transfer", "Pagamento a conciliar"], system: ["server", "Falha de infraestrutura"] };
+  const ALERTS = { incident: ["triangle-exclamation", "Ocorrência prioritária"], idle: ["hourglass-half", "Motorista ocioso"], stale: ["signal", "Motorista sem comunicação"], waiting: ["person-circle-question", "Corrida aguardando motorista"], scheduled: ["calendar-xmark", "Agendamento próximo sem motorista"], document: ["file-circle-exclamation", "Documento aguardando análise"], payment: ["money-bill-transfer", "Pagamento a conciliar"], system: ["server", "Falha de infraestrutura"] };
   const PAGE = 20;
   let on = false, snap = null, list = { rows: [], total: 0 }, fleet = [], alerts = { rows: [], total: 0 }, skew = 0, page = 0, history = false, realtime = false, failed = false;
   let filter = { state: "all", category: "all", search: "", sort: "idle" }, mapFilter = "all", timer = null, last = 0, seq = 0, map = null, layer = null, fitted = false, selected = null;

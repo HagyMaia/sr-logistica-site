@@ -1,0 +1,17 @@
+.track { display: flex; flex-direction: column; min-height: 100dvh; }
+.track .bar { padding: 0 20px; }
+.track main { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+#map { background: var(--alt); flex: 1; min-height: 46dvh; z-index: 0; }
+#card { background: var(--bg); padding: 22px 20px calc(24px + env(safe-area-inset-bottom)); }
+#card h1 { font-size: 1.7rem; }
+#detail { color: var(--soft); margin-top: 6px; }
+#fresh { font-weight: 700; margin-top: 10px; } #fresh:empty, #detail:empty, #note:empty { display: none; }
+#fresh[data-ok=true] { color: var(--green); } #fresh[data-ok=false] { color: var(--red); }
+#facts { margin-top: 14px; } #facts div { border-top: 1px solid var(--line); padding: 10px 0; }
+#facts dt { color: var(--soft); font-size: 14px; } #facts dd { font-weight: 600; overflow-wrap: anywhere; }
+.fine { color: var(--soft); font-size: 14px; margin-top: 12px; }
+.t-pin { background: var(--p, #ffb800); border: 3px solid #fff; border-radius: 50%; box-shadow: 0 2px 8px #0007; display: block; height: 22px; width: 22px; }
+.t-pin.end { border-radius: 5px; } .t-pin.old { opacity: .55; }
+@media (min-width: 860px) {
+  .track main { flex-direction: row-reverse; } #card { flex: 0 0 380px; overflow-y: auto; padding: 32px 28px; } #map { min-height: 0; }
+}

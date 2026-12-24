@@ -16,7 +16,7 @@
     <meta name="robots" content="noindex, nofollow">
     <script>try { document.documentElement.dataset.theme = localStorage.getItem("sr_admin_theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"); } catch (e) { }</script>
     <!-- Estilos exclusivos do admin -->
-    <link rel="stylesheet" href="admin-styles.css?v=central2412b">
+    <link rel="stylesheet" href="admin-styles.css?v=v11">
 
     <!-- Leaflet Map CSS (Livre e sem chaves de API pagas) -->
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
@@ -90,6 +90,8 @@
                     <a href="#ops" class="side-link" data-view="ops" title="Central de Operações"><i class="fas fa-tower-broadcast" aria-hidden="true"></i><span>Central de Operações</span><b id="nav-ops-count" hidden>0</b></a>
                     <a href="#dispatch" class="side-link" data-view="dispatch" title="Corridas e agendamentos"><i class="fas fa-route" aria-hidden="true"></i><span>Corridas</span><b id="nav-dispatch-active-count" style="display:none;">0</b></a>
                     <button type="button" class="side-link" data-go="dispatch:SCHEDULED" title="Agendamentos"><i class="fas fa-calendar-days" aria-hidden="true"></i><span>Agendamentos</span></button>
+                    <a href="#incidents" class="side-link" data-view="incidents" title="Ocorrências"><i class="fas fa-triangle-exclamation" aria-hidden="true"></i><span>Ocorrências</span><b id="nav-incidents-count" hidden></b></a>
+                    <a href="#ratings" class="side-link" data-view="ratings" title="Avaliações"><i class="fas fa-star" aria-hidden="true"></i><span>Avaliações</span></a>
                     <span class="nav-caption">Cadastros</span>
                     <a href="#drivers" class="side-link" data-view="drivers" title="Motoristas"><i class="fas fa-id-card" aria-hidden="true"></i><span>Motoristas</span></a>
                     <a href="#approvals" class="side-link" data-view="approvals" title="Aprovar motoristas"><i class="fas fa-id-card-clip" aria-hidden="true"></i><span>Aprovar motoristas</span><b id="nav-pending-count">0</b></a>
@@ -788,6 +790,39 @@
                     </div>
                 </div>
 
+                <dialog id="incident-dialog" class="ops-drawer" aria-labelledby="incident-title"></dialog>
+                <!-- Ocorrências (V1.1) -->
+                <div class="view" id="view-incidents">
+                    <div class="kpis" id="inc-kpis"></div>
+                    <section class="panel" aria-label="Fila de ocorrências">
+                        <div class="ops-filters">
+                            <input type="search" id="inc-search" placeholder="Protocolo, nome ou placa" aria-label="Buscar ocorrência">
+                            <select id="inc-status" aria-label="Situação"><option value="open">Sem solução</option><option value="pending">Abertas</option><option value="under_review">Em análise</option><option value="resolved">Resolvidas</option><option value="all">Todas</option></select>
+                            <select id="inc-priority" aria-label="Prioridade"><option value="all">Todas as prioridades</option><option value="urgent">Urgente</option><option value="high">Alta</option><option value="medium">Média</option><option value="low">Baixa</option></select>
+                        </div>
+                        <div id="inc-list"><p class="loading-state">Carregando…</p></div><div class="ops-pager"><span id="inc-page" role="status"></span><button type="button" class="btn btn-secondary btn-mini" id="inc-prev" disabled>Anterior</button><button type="button" class="btn btn-secondary btn-mini" id="inc-next" disabled>Próxima</button></div>
+                    </section>
+                </div>
+
+                <!-- Avaliações (V1.1) -->
+                <div class="view" id="view-ratings">
+                    <div class="ops-filters">
+                        <input type="search" id="rat-search" placeholder="Nome de quem foi avaliado" aria-label="Buscar pessoa avaliada">
+                        <select id="rat-target" aria-label="Quem foi avaliado"><option value="driver">Motoristas</option><option value="passenger">Passageiros</option></select>
+                        <select id="rat-days" aria-label="Período"><option value="7">7 dias</option><option value="30" selected>30 dias</option><option value="90">90 dias</option><option value="0">Todo o período</option></select>
+                        <select id="rat-max" aria-label="Notas"><option value="5">Todas as notas</option><option value="2">Só 1 e 2 estrelas</option></select>
+                    </div>
+                    <div class="kpis" id="rat-kpis"></div>
+                    <div class="care-grid">
+                        <section class="panel" aria-labelledby="rat-list-t"><h2 id="rat-list-t">Avaliações recebidas</h2><div id="rat-list"><p class="loading-state">Carregando…</p></div><div class="ops-pager"><span id="rat-page" role="status"></span><button type="button" class="btn btn-secondary btn-mini" id="rat-prev" disabled>Anterior</button><button type="button" class="btn btn-secondary btn-mini" id="rat-next" disabled>Próxima</button></div></section>
+                        <div>
+                            <section class="panel" aria-labelledby="rat-dist-t"><h2 id="rat-dist-t">Distribuição das notas</h2><div id="rat-dist" class="care-dist"></div></section>
+                            <section class="panel" aria-labelledby="rat-people-t"><h2 id="rat-people-t">Menores médias</h2><div id="rat-people"></div></section>
+                            <section class="panel" aria-labelledby="rat-mod-t"><h2 id="rat-mod-t">Histórico de moderação</h2><div id="rat-mod"></div></section>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- 8. Segurança -->
                 <div class="view" id="view-security">
                     <div class="page-heading">
@@ -806,6 +841,19 @@
                             <button type="submit" class="btn btn-primary">Salvar limites</button>
                         </form>
                         <div id="limits-feedback" class="feedback-msg" aria-live="polite"></div>
+                    </section>
+
+                    <section class="panel security-panel">
+                        <h3>Prazo das avaliações</h3>
+                        <p class="muted">A nota entra na média quando os dois avaliam ou quando este prazo termina.</p>
+                        <form id="rat-window-form" class="limits-form" novalidate><div class="form-group"><label for="rat-window">Prazo (dias)</label><input type="number" id="rat-window" min="1" max="60" inputmode="numeric" value="7" required></div><button type="submit" class="btn btn-primary">Salvar prazo</button></form>
+                        <div id="rat-window-feedback" class="feedback-msg" aria-live="polite"></div>
+                    </section>
+
+                    <section class="panel">
+                        <h3>Aparelhos e alertas</h3>
+                        <p class="muted">Onde os aplicativos estão instalados e se podem receber alertas.</p>
+                        <div class="kpis" id="dev-kpis"></div><div id="dev-list"><p class="loading-state">Carregando…</p></div><div class="ops-pager"><span id="dev-page" role="status"></span><button type="button" class="btn btn-secondary btn-mini" id="dev-prev" disabled>Anterior</button><button type="button" class="btn btn-secondary btn-mini" id="dev-next" disabled>Próxima</button></div>
                     </section>
 
                     <section class="panel security-panel">
@@ -1752,8 +1800,9 @@
     <!-- Leaflet Map JS (Livre e sem chaves de API pagas) -->
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
     <!-- Script exclusivo do admin -->
-    <script src="admin-ops.js?v=central2412b"></script>
-    <script src="admin-script.js?v=central2412b"></script>
+    <script src="admin-ops.js?v=v11"></script>
+    <script src="admin-care.js?v=v11"></script>
+    <script src="admin-script.js?v=v11"></script>
 </body>
 
 </html>

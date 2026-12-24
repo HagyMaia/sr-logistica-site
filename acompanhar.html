@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Acompanhar corrida | SR Logística</title>
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#12161c">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<link rel="stylesheet" href="style.css?v=v11">
+<link rel="stylesheet" href="acompanhar.css?v=v11">
+</head>
+<body class="track">
+<header class="top"><div class="bar"><a class="logo" href="/" aria-label="SR Logística, início"><span class="mark">SR</span>SR Logística</a></div></header>
+<main>
+  <div id="map" role="region" aria-label="Mapa da corrida" hidden></div>
+  <section id="card" aria-live="polite">
+    <h1 id="title">Carregando a corrida…</h1>
+    <p id="detail"></p>
+    <p id="fresh"></p>
+    <dl id="facts" hidden></dl>
+    <p id="note" class="fine"></p>
+  </section>
+</main>
+<noscript>Ative o JavaScript para acompanhar a corrida.</noscript>
+<script src="supabase-config.js"></script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script src="acompanhar.js?v=v11"></script>
+</body>
+</html>

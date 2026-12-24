@@ -177,6 +177,7 @@ function initAdmin() {
   setupNavigation();
   setupDispatchModule();
   window.srOps?.setup();
+  window.srCare?.setup();
   setupTheme();
   setupAdminsModule();
   setupPasswordToggles();
@@ -906,6 +907,7 @@ function showLogin() {
   if (login) login.classList.remove("hidden");
   if (dash) dash.classList.add("hidden");
   window.srOps?.stop();
+  window.srCare?.stop();
 }
 
 let isDataLoaded = false;
@@ -925,6 +927,7 @@ function showDashboard() {
     loadAllData();
   }
   window.srOps?.start();
+  window.srCare?.start();
 }
 
 // Feedback visual padronizado no login
@@ -1532,6 +1535,8 @@ function switchView(viewId) {
       posts: "Comunicados",
       admins: "Administradores",
       security: "Configurações",
+      incidents: "Ocorrências",
+      ratings: "Avaliações",
     };
     titleElem.textContent = titles[viewId] || "Painel Admin";
   }
@@ -1559,6 +1564,7 @@ function switchView(viewId) {
   }
 
   if (viewId === "overview" || viewId === "ops") window.srOps?.show();
+  if (dashboardReady()) window.srCare?.show(viewId);
   if (dashboardReady()) history.replaceState(null, "", "#" + viewId);
 
   // Fecha o menu mobile ao navegar

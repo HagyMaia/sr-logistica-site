@@ -719,3 +719,15 @@ button.kpi:hover { border-color: var(--ink-soft); }
     .ops-table td:first-child { justify-content: flex-start; } .ops-table td:not(:first-child)::before { color: var(--ink-soft); content: attr(data-label); }
     .ops-table td.empty-state { justify-content: center; } .ops-table td.empty-state::before { content: none; }
 }
+
+/* V1.1: ocorrências e avaliações */
+.care-grid { align-items: start; display: grid; gap: 16px; grid-template-columns: 1.6fr 1fr; margin-top: 16px; } .care-grid > * { min-width: 0; }
+#view-incidents .panel { margin-top: 16px; } .care-grid h2 { font-size: 17px; margin: 0 0 10px; }
+.care-log { list-style: none; margin: 0; padding: 0; } .care-log li { border-top: 1px solid var(--line); overflow-wrap: anywhere; padding: 11px 0; } .care-log li:first-child { border-top: 0; }
+.care-log small { color: var(--ink-soft); display: block; font-size: 13px; } .care-log .btn { margin-top: 8px; } .care-log .quiet { opacity: .65; }
+.care-text { margin: 10px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.care-stars { color: #b77900; letter-spacing: 1px; } .care-stars i { color: var(--line); font-style: normal; } :root[data-theme="dark"] .care-stars { color: #ffb800; }
+.care-dist div { align-items: center; display: grid; font-variant-numeric: tabular-nums; gap: 10px; grid-template-columns: 12px 1fr 32px; padding: 4px 0; }
+.care-dist i { background: var(--line); border-radius: 4px; height: 8px; overflow: hidden; } .care-dist b { background: #ffb800; display: block; height: 100%; }
+.care-check { align-items: center; display: flex; gap: 10px; margin-bottom: 14px; min-height: 44px; } #incident-form { margin-top: 18px; } #incident-form textarea, #mod-form textarea { width: 100%; }
+@media (max-width: 900px) { .care-grid { grid-template-columns: 1fr; } }
