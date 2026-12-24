@@ -127,6 +127,11 @@
                         <i class="fas fa-file-invoice-dollar"></i>
                         <span>Relatórios de Corridas</span>
                     </a>
+                    <a href="#payments" class="side-link" data-view="payments">
+                        <i class="fas fa-qrcode"></i>
+                        <span>Pagamentos Pix</span>
+                        <b id="nav-payments-count" hidden>0</b>
+                    </a>
                     <a href="#posts" class="side-link" data-view="posts">
                         <i class="fas fa-bullhorn"></i>
                         <span>Comunicados</span>
@@ -507,6 +512,27 @@
                 </div>
 
                 <!-- 6. Comunicados -->
+                <div class="view" id="view-payments">
+                    <div class="page-heading">
+                        <div>
+                            <span class="eyebrow">Financeiro</span>
+                            <h2>Pagamentos Pix pelo aplicativo</h2>
+                            <p>Cobranças confirmadas pelo Mercado Pago. O Pix pago direto ao motorista fica em Relatórios de Corridas.</p>
+                        </div>
+                        <button type="button" class="btn btn-secondary" id="btn-refresh-payments"><i class="fas fa-rotate"></i> Atualizar</button>
+                    </div>
+                    <section class="panel" style="padding:18px;">
+                        <p id="payments-mode" role="status">Carregando...</p>
+                        <p id="ops-health" role="status" style="margin-top:8px;"></p>
+                    </section>
+                    <section class="panel" style="overflow-x:auto;">
+                        <table class="approval-table" style="min-width:900px;">
+                            <thead><tr><th>Data</th><th>Passageiro</th><th>Motorista</th><th>Valor</th><th>Situação</th><th>Corrida</th><th>Ações</th></tr></thead>
+                            <tbody id="payments-rows"></tbody>
+                        </table>
+                    </section>
+                </div>
+
                 <div class="view" id="view-posts">
                     <div class="page-heading">
                         <div>
@@ -1764,7 +1790,7 @@
     <!-- Leaflet Map JS (Livre e sem chaves de API pagas) -->
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
     <!-- Script exclusivo do admin -->
-    <script src="admin-script.js?v=despacho0205"></script>
+    <script src="admin-script.js?v=pix0610"></script>
 </body>
 
 </html>

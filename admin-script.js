@@ -1411,6 +1411,7 @@ function switchView(viewId) {
       companies: "Empresas Conveniadas & Corporativo",
       reports: "Relatórios de Corridas & Faturamento",
       dispatch: "Central de Despacho & Agendamento Operacional",
+      payments: "Pagamentos Pix",
       posts: "Comunicados",
       admins: "Administradores & Controle RBAC",
       security: "Segurança",
@@ -1422,6 +1423,8 @@ function switchView(viewId) {
     loadSolicitacoes();
   } else if (viewId === "reports") {
     loadCorridasReports();
+  } else if (viewId === "payments") {
+    loadPixPayments();
   } else if (viewId === "companies") {
     loadEmpresas();
   } else if (viewId === "admins") {
@@ -1455,12 +1458,99 @@ async function loadAllData() {
     loadPosts(),
     loadCorridasReports(),
     loadDispatchRides(),
+    loadPixPayments(),
   ];
   if (isMigration016Enabled()) {
     tasks.push(loadAdminsModule());
   }
   await Promise.all(tasks);
 }
+
+// --- PIX PELO APP E SAÚDE OPERACIONAL (P0.06/P0.10) ---
+const PIX_STATUS_LABELS = {
+  creating: "Gerando cobrança", pending: "Aguardando pagamento", paid: "Pago", expired: "Expirado", cancelled: "Cancelado",
+  failed: "Falhou", refund_requested: "Reembolso em andamento", refunded: "Reembolsado", divergent: "Divergente: revisar",
+};
+const RIDE_STATUS_LABELS = {
+  SEARCHING: "Buscando", ACCEPTED: "Aceita", ARRIVED: "No embarque", IN_PROGRESS: "Em viagem", COMPLETED: "Concluída", CANCELLED: "Cancelada",
+};
+
+async function loadPixPayments() {
+  const body = document.getElementById("payments-rows");
+  if (!body || !supabaseClient) return;
+  const [pay, ops] = await Promise.all([supabaseClient.rpc("admin_payments", { p_limit: 200 }), supabaseClient.rpc("admin_ops_health")]);
+  const mode = document.getElementById("payments-mode");
+  const health = document.getElementById("ops-health");
+  const when = (v) => (v ? new Date(v).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "sem registro");
+
+  const ok = !ops.error && ops.data?.ok === true;
+  health.style.color = ok ? "var(--ink-soft)" : "#b91c1c";
+  health.textContent = ops.error || !ops.data
+    ? "Servidor: estado não confirmado."
+    : ok
+      ? `Servidor saudável. Último backup: ${when(ops.data.backup_at)}.`
+      : `Atenção no servidor: ${ops.data.falhas || "falha não detalhada"}. Último backup: ${when(ops.data.backup_at)}.`;
+
+  if (pay.error || !pay.data) {
+    mode.textContent = "Não foi possível carregar os pagamentos.";
+    body.innerHTML = "";
+    return;
+  }
+  const { settings, rows } = pay.data;
+  mode.innerHTML = settings?.enabled
+    ? settings.mode === "live"
+      ? "<strong>Pix pelo app ativo.</strong> Cobranças reais."
+      : `<strong>Pix pelo app em teste</strong>, liberado para ${Number(settings.pilot) || 0} conta(s). Nenhuma cobrança real.`
+    : "<strong>Pix pelo app desligado.</strong> Os passageiros continuam pagando o Pix direto ao motorista. Ele passa a valer depois da configuração no painel do Mercado Pago.";
+
+  const review = rows.filter((r) => r.attention || r.status === "divergent").length;
+  const badge = document.getElementById("nav-payments-count");
+  badge.hidden = !review;
+  badge.textContent = review;
+
+  body.innerHTML = rows.length
+    ? rows.map((r) => {
+        const refundable = ["paid", "divergent"].includes(r.status);
+        const history = (r.events || []).map((e) => `<li>${when(e.em)}: ${escapeHtml(e.evento)}${e.origem ? ` (${escapeHtml(e.origem)})` : ""}</li>`).join("");
+        return `<tr>
+          <td>${when(r.created_at)}${r.mode === "test" ? "<br><small>teste</small>" : ""}</td>
+          <td>${escapeHtml(r.passenger_name || "—")}</td>
+          <td>${escapeHtml(r.driver_name || "—")}</td>
+          <td><strong>${Number(r.amount).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</strong></td>
+          <td>${PIX_STATUS_LABELS[r.status] || escapeHtml(r.status)}${r.paid_at ? `<br><small>${when(r.paid_at)}</small>` : ""}${
+            r.attention ? `<br><small style="color:#b91c1c">${escapeHtml(r.attention)}</small>` : ""}${
+            r.refund_reason ? `<br><small>Motivo: ${escapeHtml(r.refund_reason)}</small>` : ""}</td>
+          <td>${RIDE_STATUS_LABELS[r.ride_status] || escapeHtml(r.ride_status || "—")}</td>
+          <td><details><summary>Histórico</summary><ul style="padding-left:16px">${history || "<li>Sem eventos</li>"}</ul>
+            <small>Pedido no provedor: ${escapeHtml(r.provider_order_id || "não criado")}</small></details>${
+            refundable ? `<button type="button" class="btn btn-secondary" data-refund="${escapeHtml(r.id)}">Reembolsar</button>` : ""}</td>
+        </tr>`;
+      }).join("")
+    : '<tr><td colspan="7">Nenhuma cobrança pelo aplicativo até agora.</td></tr>';
+}
+
+async function refundPixPayment(id) {
+  const reason = prompt("Motivo do reembolso (fica registrado). O valor integral volta para quem pagou:");
+  if (reason === null) return;
+  if (reason.trim().length < 5) return showNotification("Informe um motivo com pelo menos 5 caracteres.", "error");
+  const { error } = await supabaseClient.rpc("admin_request_pix_refund", { p_payment_id: id, p_reason: reason.trim() });
+  if (error) {
+    const known = {
+      RIDE_ALREADY_SETTLED: "O repasse ao motorista já foi creditado. Faça o acerto antes de reembolsar.",
+      PAYMENT_NOT_REFUNDABLE: "Este pagamento não pode ser reembolsado na situação atual.",
+    };
+    showNotification(Object.entries(known).find(([k]) => error.message.includes(k))?.[1] || "Reembolso não registrado.", "error");
+  } else {
+    showNotification("Reembolso solicitado. A confirmação do provedor aparece aqui.", "success");
+  }
+  await loadPixPayments();
+}
+
+document.addEventListener("click", (event) => {
+  const refund = event.target.closest?.("[data-refund]");
+  if (refund) void refundPixPayment(refund.dataset.refund);
+  else if (event.target.closest?.("#btn-refresh-payments")) void loadPixPayments();
+});
 
 // --- PASSAGEIROS: CARREGAMENTO & CACHE UNIFICADO ---
 async function loadPassageiros() {
@@ -6320,6 +6410,8 @@ async function loadDispatchRides() {
         code: `#SR-${String(r.id).replace(/-/g, "").slice(0, 6).toUpperCase()}`,
         created_at: r.created_at || new Date().toISOString(),
         scheduled_for: r.scheduled_for || null,
+        dispatch_notes: r.dispatch_notes || "",
+        service_category: r.service_category || "",
         dispatch_status: r.dispatch_status,
         dispatch_mode: r.dispatch_mode || "MANUAL",
         reassignment_reason: r.reassignment_reason || null,
@@ -6559,6 +6651,8 @@ function renderDispatchBoard() {
               <div style="font-size:11px; color:var(--ink-soft); margin-top:2px;">
                 ${r.scheduled_for ? `<i class="fas fa-clock" style="color:#6366f1;"></i> Agendado para: <strong>${new Date(r.scheduled_for).toLocaleString("pt-BR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</strong>` : `Criada há ${getTimeAgoString(r.created_at)}`}
               </div>
+              ${r.service_category ? `<div style="font-size:11px; color:var(--ink-soft);">Categoria: ${{ POPULAR: "SR Pop", CONFORT: "SR Confort", EXECUTIVO: "SR Executivo" }[r.service_category] || escapeHTML(r.service_category)}</div>` : ""}
+              ${r.dispatch_notes ? `<div style="font-size:12px; margin-top:4px;"><strong>Observação:</strong> ${escapeHTML(r.dispatch_notes)}</div>` : ""}
             </div>
             ${statusBadgeHtml}
           </div>
