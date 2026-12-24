@@ -609,7 +609,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--amber); box-shad
 .panel-heading { align-items: center; gap: 12px; margin-bottom: 14px; }
 .panel-heading .text-link { margin: 0; }
 .panel-heading select { width: auto; }
-.content-grid { align-items: start; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+.content-grid { align-items: start; grid-template-columns: minmax(0, 1.35fr) minmax(0, .9fr); }
 .tabs { flex-wrap: wrap; gap: 6px 18px; }
 .tab { font-size: 14px; min-height: 40px; }
 .tab.active { border-bottom-color: var(--amber); }
