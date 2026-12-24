@@ -10,11 +10,13 @@
     <!-- Fontes e Ícones -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 
+    <meta name="robots" content="noindex, nofollow">
+    <script>try { document.documentElement.dataset.theme = localStorage.getItem("sr_admin_theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"); } catch (e) { }</script>
     <!-- Estilos exclusivos do admin -->
-    <link rel="stylesheet" href="admin-styles.css?v=google2412">
+    <link rel="stylesheet" href="admin-styles.css?v=central2412">
 
     <!-- Leaflet Map CSS (Livre e sem chaves de API pagas) -->
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
@@ -30,7 +32,6 @@
             </div>
 
             <div class="login-card">
-                <div class="eyebrow">Centro de operações</div>
                 <h1 id="login-title">Acesso ao painel</h1>
                 <p>Controle aprovações, passageiros, motoristas e comunicados em um só lugar.</p>
 
@@ -84,75 +85,29 @@
                 </div>
 
                 <nav class="side-nav" aria-label="Seções do painel">
-                    <span class="nav-caption">Workspace</span>
-                    <a href="#overview" class="side-link active" data-view="overview">
-                        <i class="fas fa-chart-pie"></i>
-                        <span>Visão geral</span>
-                    </a>
-                    <a href="#alterations" class="side-link" data-view="alterations">
-                        <i class="fas fa-file-pen"></i>
-                        <span>Alterações Cadastrais</span>
-                        <b id="nav-alteration-pending-count">0</b>
-                    </a>
-                    <a href="#passenger-approvals" class="side-link" data-view="passenger-approvals">
-                        <i class="fas fa-users-gear"></i>
-                        <span>Aprovações Passageiros</span>
-                        <b id="nav-passenger-pending-count">0</b>
-                    </a>
-                    <a href="#approvals" class="side-link" data-view="approvals">
-                        <i class="fas fa-id-card-clip"></i>
-                        <span>Aprovações Motoristas</span>
-                        <b id="nav-pending-count">0</b>
-                    </a>
-
+                    <a href="#overview" class="side-link active" data-view="overview" title="Visão geral"><i class="fas fa-chart-pie" aria-hidden="true"></i><span>Visão geral</span></a>
+                    <span class="nav-caption">Operação</span>
+                    <a href="#ops" class="side-link" data-view="ops" title="Central de Operações"><i class="fas fa-tower-broadcast" aria-hidden="true"></i><span>Central de Operações</span><b id="nav-ops-count" hidden>0</b></a>
+                    <a href="#dispatch" class="side-link" data-view="dispatch" title="Corridas e agendamentos"><i class="fas fa-route" aria-hidden="true"></i><span>Corridas</span><b id="nav-dispatch-active-count" style="display:none;">0</b></a>
+                    <button type="button" class="side-link" data-go="dispatch:SCHEDULED" title="Agendamentos"><i class="fas fa-calendar-days" aria-hidden="true"></i><span>Agendamentos</span></button>
                     <span class="nav-caption">Cadastros</span>
-                    <a href="#passengers" class="side-link" data-view="passengers">
-                        <i class="fas fa-users"></i>
-                        <span>Passageiros</span>
-                    </a>
-                    <a href="#drivers" class="side-link" data-view="drivers">
-                        <i class="fas fa-id-card"></i>
-                        <span>Motoristas</span>
-                    </a>
-                    <a href="#companies" class="side-link" data-view="companies">
-                        <i class="fas fa-building"></i>
-                        <span>Empresas Conveniadas</span>
-                        <b id="nav-companies-count">0</b>
-                    </a>
-
-                    <span class="nav-caption">Operação em Tempo Real</span>
-                    <a href="#dispatch" class="side-link" data-view="dispatch">
-                        <i class="fas fa-tower-broadcast"></i>
-                        <span>Central de Despacho</span>
-                        <b id="nav-dispatch-active-count" style="background:var(--green); color:#fff; padding:2px 7px; border-radius:10px; font-size:10.5px; display:none;">0</b>
-                    </a>
-
-                    <span class="nav-caption">Gestão & Financeiro</span>
-                    <a href="#reports" class="side-link" data-view="reports">
-                        <i class="fas fa-file-invoice-dollar"></i>
-                        <span>Relatórios de Corridas</span>
-                    </a>
-                    <a href="#payments" class="side-link" data-view="payments">
-                        <i class="fas fa-qrcode"></i>
-                        <span>Pagamentos Pix</span>
-                        <b id="nav-payments-count" hidden>0</b>
-                    </a>
-                    <a href="#posts" class="side-link" data-view="posts">
-                        <i class="fas fa-bullhorn"></i>
-                        <span>Comunicados</span>
-                    </a>
-                    <a href="#admins" class="side-link" data-view="admins">
-                        <i class="fas fa-user-shield"></i>
-                        <span>Administradores</span>
-                    </a>
-                    <a href="#security" class="side-link" data-view="security">
-                        <i class="fas fa-lock"></i>
-                        <span>Segurança</span>
-                    </a>
+                    <a href="#drivers" class="side-link" data-view="drivers" title="Motoristas"><i class="fas fa-id-card" aria-hidden="true"></i><span>Motoristas</span></a>
+                    <a href="#approvals" class="side-link" data-view="approvals" title="Aprovar motoristas"><i class="fas fa-id-card-clip" aria-hidden="true"></i><span>Aprovar motoristas</span><b id="nav-pending-count">0</b></a>
+                    <a href="#passengers" class="side-link" data-view="passengers" title="Passageiros"><i class="fas fa-users" aria-hidden="true"></i><span>Passageiros</span></a>
+                    <a href="#passenger-approvals" class="side-link" data-view="passenger-approvals" title="Aprovar passageiros"><i class="fas fa-user-check" aria-hidden="true"></i><span>Aprovar passageiros</span><b id="nav-passenger-pending-count">0</b></a>
+                    <a href="#alterations" class="side-link" data-view="alterations" title="Alterações cadastrais"><i class="fas fa-file-pen" aria-hidden="true"></i><span>Alterações cadastrais</span><b id="nav-alteration-pending-count">0</b></a>
+                    <button type="button" class="side-link" data-go="ops:docs" title="Documentos"><i class="fas fa-folder-open" aria-hidden="true"></i><span>Documentos</span></button>
+                    <span class="nav-caption">Gestão</span>
+                    <a href="#payments" class="side-link" data-view="payments" title="Financeiro"><i class="fas fa-qrcode" aria-hidden="true"></i><span>Financeiro</span><b id="nav-payments-count" hidden>0</b></a>
+                    <a href="#companies" class="side-link" data-view="companies" title="Empresas e vouchers"><i class="fas fa-building" aria-hidden="true"></i><span>Empresas e vouchers</span><b id="nav-companies-count">0</b></a>
+                    <a href="#reports" class="side-link" data-view="reports" title="Relatórios"><i class="fas fa-file-invoice-dollar" aria-hidden="true"></i><span>Relatórios</span></a>
+                    <a href="#posts" class="side-link" data-view="posts" title="Comunicados"><i class="fas fa-bullhorn" aria-hidden="true"></i><span>Comunicados</span></a>
+                    <a href="#admins" class="side-link" data-view="admins" title="Administradores"><i class="fas fa-user-shield" aria-hidden="true"></i><span>Administradores</span></a>
+                    <a href="#security" class="side-link" data-view="security" title="Configurações"><i class="fas fa-gear" aria-hidden="true"></i><span>Configurações</span></a>
                 </nav>
 
                 <div class="sidebar-bottom">
-                    <a href="index.html" class="site-link">
+                    <a href="index.html" class="site-link" title="Ver site público">
                         <i class="fas fa-arrow-up-right-from-square"></i> Ver site público
                     </a>
                     <button id="btn-logout" class="logout-link">
@@ -165,16 +120,13 @@
             <div class="dashboard-main">
                 <!-- Cabeçalho Topbar -->
                 <header class="topbar">
-                    <button class="mobile-menu" id="mobile-menu" aria-label="Abrir menu">
-                        <i class="fas fa-bars"></i>
-                    </button>
-                    <div>
-                        <span class="topbar-kicker">Hoje</span>
-                        <h1 id="dashboard-title">Visão geral</h1>
-                    </div>
+                    <button class="mobile-menu icon-btn" id="mobile-menu" type="button" aria-label="Abrir menu"><i class="fas fa-bars" aria-hidden="true"></i></button>
+                    <button class="fold-menu icon-btn" id="fold-menu" type="button" aria-label="Recolher menu" aria-expanded="true"><i class="fas fa-bars-staggered" aria-hidden="true"></i></button>
+                    <h1 id="dashboard-title">Visão geral</h1>
                     <div class="topbar-actions">
+                        <span class="ops-live" id="ops-live" role="status">Conectando…</span>
+                        <button class="icon-btn" id="theme-toggle" type="button" aria-label="Usar modo escuro"><i class="fas fa-moon" aria-hidden="true"></i></button>
                         <span id="admin-role-badge" class="admin-role-badge operational">Admin</span>
-                        <span class="status-dot"><i></i> Sistema online</span>
                         <div class="avatar" id="admin-avatar">SR</div>
                     </div>
                 </header>
@@ -184,45 +136,13 @@
 
                 <!-- 1. Visão Geral -->
                 <div class="view active-view" id="view-overview">
-                    <section class="welcome-panel">
-                        <div>
-                            <span class="eyebrow">Centro de operações</span>
-                            <h2>Bom trabalho, equipe.</h2>
-                            <p>Acompanhe aprovações de passageiros e motoristas em tempo real.</p>
-                        </div>
-                        <div class="welcome-mark">
-                            <i class="fas fa-route"></i>
-                        </div>
-                    </section>
-
-                    <div class="metric-grid-4">
-                        <article class="metric-card">
-                            <span class="metric-label">Passageiros pendentes</span>
-                            <strong id="metric-passenger-pending">--</strong>
-                            <span class="metric-note warning"><i class="fas fa-users-gear"></i> App Passageiro</span>
-                        </article>
-                        <article class="metric-card">
-                            <span class="metric-label">Motoristas pendentes</span>
-                            <strong id="metric-pending">--</strong>
-                            <span class="metric-note warning"><i class="fas fa-clock"></i> Fila de motoristas</span>
-                        </article>
-                        <article class="metric-card">
-                            <span class="metric-label">Passageiros ativos</span>
-                            <strong id="metric-passenger-approved">--</strong>
-                            <span class="metric-note positive"><i class="fas fa-user-check"></i> Base homologada</span>
-                        </article>
-                        <article class="metric-card">
-                            <span class="metric-label">Motoristas ativos</span>
-                            <strong id="metric-approved">--</strong>
-                            <span class="metric-note positive"><i class="fas fa-car-side"></i> Frota homologada</span>
-                        </article>
-                    </div>
+                    <div id="ops-kpis" aria-live="off"><p class="loading-state">Carregando indicadores…</p></div>
+                    <section class="registrations" aria-labelledby="k4"><h2 id="k4">Cadastros</h2><div class="kpis"><button type="button" class="kpi" data-view="passenger-approvals"><span class="kpi-label">Passageiros a aprovar</span><strong id="metric-passenger-pending">--</strong><small>fila do app Passageiro</small></button><button type="button" class="kpi" data-view="approvals"><span class="kpi-label">Motoristas a aprovar</span><strong id="metric-pending">--</strong><small>cadastro ou veículo pendente</small></button><button type="button" class="kpi" data-view="passengers"><span class="kpi-label">Passageiros aprovados</span><strong id="metric-passenger-approved">--</strong><small>base ativa</small></button><button type="button" class="kpi" data-view="drivers"><span class="kpi-label">Motoristas aprovados</span><strong id="metric-approved">--</strong><small>frota ativa</small></button></div></section>
 
                     <div class="content-grid">
                         <section class="panel attention-panel">
                             <div class="panel-heading">
                                 <div>
-                                    <span class="eyebrow">Prioridade</span>
                                     <h2>Solicitações recentes</h2>
                                 </div>
                                 <a href="#passenger-approvals" data-view="passenger-approvals" class="text-link">Ver passageiros <i class="fas fa-arrow-right"></i></a>
@@ -232,10 +152,14 @@
                             </div>
                         </section>
 
+                        <section class="panel">
+                            <div class="panel-heading"><h2>Alertas</h2><button type="button" class="text-link" data-go="ops">Abrir a Central</button></div>
+                            <div id="overview-alerts"></div>
+                        </section>
+
                         <section class="panel quick-panel">
                             <div class="panel-heading">
                                 <div>
-                                    <span class="eyebrow">Atalhos</span>
                                     <h2>Ações rápidas</h2>
                                 </div>
                             </div>
@@ -291,12 +215,39 @@
                     </div>
                 </div>
 
+                <!-- Central de Operações -->
+                <div class="view" id="view-ops">
+                    <div class="ops-grid">
+                        <section class="panel ops-map-panel" aria-labelledby="ops-map-title">
+                            <div class="panel-heading"><h2 id="ops-map-title">Mapa da operação</h2>
+                                <select id="ops-map-filter" aria-label="Mostrar no mapa"><option value="all">Em operação</option><option value="available">Disponíveis</option><option value="idle">Ociosos</option><option value="ride">Em corrida</option><option value="rides">Corridas sem motorista e agendadas</option><option value="last">Últimas posições conhecidas</option></select></div>
+                            <div class="ops-map-box"><div id="ops-map" role="region" aria-label="Mapa dos motoristas e das corridas"></div><p id="ops-map-empty" hidden>Nada para mostrar com este filtro.</p></div>
+                            <ul class="ops-legend" aria-label="Legenda"><li><i class="dot" data-s="ok"></i>Disponível</li><li><i class="dot" data-s="warn"></i>Ocioso</li><li><i class="dot" data-s="crit"></i>Muito ocioso</li><li><i class="dot" data-s="ride"></i>Em corrida</li><li><i class="dot" data-s="stale"></i>Sem comunicação</li><li><i class="dot" data-s="wait"></i>Aguardando motorista</li><li><i class="dot" data-s="sched"></i>Agendada</li><li><i class="dot old"></i>Tracejado: última posição conhecida</li></ul>
+                        </section>
+                        <section class="panel" aria-labelledby="ops-alerts-title">
+                            <div class="panel-heading"><h2 id="ops-alerts-title">Alertas</h2><button type="button" class="text-link" id="ops-history" aria-pressed="false">Ver histórico</button></div>
+                            <div id="ops-alerts"></div>
+                        </section>
+                    </div>
+                    <section class="panel" id="ops-table" aria-labelledby="ops-table-title">
+                        <div class="panel-heading"><h2 id="ops-table-title">Motoristas</h2></div>
+                        <div class="ops-filters">
+                            <input type="search" id="ops-search" placeholder="Nome, placa, veículo ou telefone" aria-label="Buscar motorista">
+                            <select id="ops-state" aria-label="Status"><option value="all">Todos os status</option><option value="online">Online</option><option value="available">Disponíveis</option><option value="idle">Ociosos (todos)</option><option value="warn">Ociosos: primeiro limite</option><option value="crit">Ociosos: segundo limite</option><option value="ride">Em corrida</option><option value="paused">Em pausa</option><option value="stale">Sem comunicação</option><option value="offline">Offline</option><option value="blocked">Bloqueados ou pendentes</option><option value="docs">Com documento a analisar</option></select>
+                            <select id="ops-category" aria-label="Categoria"><option value="all">Todas as categorias</option><option value="particular">Particular</option><option value="empresa">Empresa</option></select>
+                            <select id="ops-sort" aria-label="Ordenar"><option value="idle">Maior tempo ocioso</option><option value="online">Mais tempo online</option><option value="location">Posição mais recente</option><option value="name">Nome</option></select>
+                        </div>
+                        <div class="approval-table-wrap"><table class="approval-table ops-table"><thead><tr><th>Motorista</th><th>Status</th><th>Ocioso há</th><th>Online há</th><th>Categoria</th><th>Veículo</th><th>Região aproximada</th><th>Corridas hoje</th></tr></thead><tbody id="ops-rows"></tbody></table></div>
+                        <div class="ops-pager"><span id="ops-page" role="status"></span><button type="button" class="btn btn-secondary btn-mini" id="ops-prev">Anterior</button><button type="button" class="btn btn-secondary btn-mini" id="ops-next">Próxima</button></div>
+                    </section>
+                    <dialog id="ops-driver" class="ops-drawer" aria-labelledby="ops-driver-name"></dialog>
+                </div>
+
                 <!-- 1.1 Fila de Solicitações de Alteração Cadastral (NOVO - Regra Geral) -->
                 <div class="view" id="view-alterations">
                     <div class="page-heading">
                         <div>
-                            <span class="eyebrow">Auditoria & Governança Cadastral</span>
-                            <h2>Solicitações de Alteração Cadastral</h2>
+                            <h2>Alterações cadastrais</h2>
                             <p>Nenhum dado sensível ou empresa é alterado diretamente após o cadastro. Analise as solicitações antes de homologar nos dados oficiais.</p>
                         </div>
                         <div style="display:flex; gap:10px; flex-wrap:wrap;">
@@ -347,7 +298,6 @@
                 <div class="view" id="view-passenger-approvals">
                     <div class="page-heading">
                         <div>
-                            <span class="eyebrow">App Passageiro · Solicitações de Acesso</span>
                             <h2>Aprovações de Passageiros</h2>
                             <p>Cadastros realizados pelos colaboradores via aplicativo aguardando validação para liberar o uso das rotas.</p>
                         </div>
@@ -397,7 +347,6 @@
                 <div class="view" id="view-approvals">
                     <div class="page-heading">
                         <div>
-                            <span class="eyebrow">Entrada de novos parceiros</span>
                             <h2>Aprovações de motoristas</h2>
                             <p>Revise os documentos e escolha quem pode entrar para a operação.</p>
                         </div>
@@ -435,7 +384,6 @@
                 <div class="view" id="view-passengers">
                     <div class="page-heading">
                         <div>
-                            <span class="eyebrow">Base de Colaboradores</span>
                             <h2>Passageiros Homologados</h2>
                             <p>Consulte a base de colaboradores autorizados nas rotas e operações corporativas.</p>
                         </div>
@@ -462,7 +410,6 @@
                 <div class="view" id="view-drivers">
                     <div class="page-heading">
                         <div>
-                            <span class="eyebrow">Base operacional</span>
                             <h2>Motoristas cadastrados</h2>
                             <p>Consulte o histórico de aprovação, categoria (Particular vs Empresa) e dados da sua equipe.</p>
                         </div>
@@ -484,7 +431,6 @@
                 <div class="view" id="view-companies">
                     <div class="page-heading">
                         <div>
-                            <span class="eyebrow">Gestão Corporativa & PIM</span>
                             <h2>Empresas Conveniadas</h2>
                             <p>Cadastre e gerencie as empresas parceiras com faturamento quinzenal/mensal via voucher corporativo.</p>
                         </div>
@@ -520,8 +466,7 @@
                 <div class="view" id="view-payments">
                     <div class="page-heading">
                         <div>
-                            <span class="eyebrow">Financeiro</span>
-                            <h2>Pagamentos Pix</h2>
+                            <h2>Financeiro</h2>
                             <p>Pix pela chave da SR, confirmado pelo motorista, e cobrança automática pelo Mercado Pago.</p>
                         </div>
                         <button type="button" class="btn btn-secondary" id="btn-refresh-payments"><i class="fas fa-rotate"></i> Atualizar</button>
@@ -550,7 +495,6 @@
                 <div class="view" id="view-posts">
                     <div class="page-heading">
                         <div>
-                            <span class="eyebrow">Comunicação</span>
                             <h2>Comunicados</h2>
                             <p>Publique avisos e novidades para o site público.</p>
                         </div>
@@ -601,8 +545,7 @@
                 <div class="view" id="view-dispatch">
                     <div class="page-heading">
                         <div>
-                            <span class="eyebrow">Operação em Tempo Real & Frota</span>
-                            <h2>Central de Despacho & Agendamento</h2>
+                            <h2>Corridas e agendamentos</h2>
                             <p>Atribuição manual, distribuição inteligente por proximidade e agendamento futuro de corridas.</p>
                         </div>
                         <div style="display:flex; gap:10px; flex-wrap:wrap;">
@@ -637,24 +580,24 @@
                         </article>
                         <article class="metric-card">
                             <span class="metric-label">Agendamentos Futuros</span>
-                            <strong id="kpi-dispatch-scheduled" style="color:#6366f1;">0</strong>
-                            <span class="metric-note" style="color:#6366f1;"><i class="fas fa-calendar-check"></i> Reservas confirmadas</span>
+                            <strong id="kpi-dispatch-scheduled" style="color:var(--blue);">0</strong>
+                            <span class="metric-note" style="color:var(--blue);"><i class="fas fa-calendar-check"></i> Reservas confirmadas</span>
                         </article>
                     </div>
 
                     <!-- Painel do Mapa Operacional (Leaflet / OpenStreetMap) -->
                     <section class="panel hidden" id="dispatch-map-container" style="margin-bottom:18px; padding:18px;">
                         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
-                            <strong style="font-size:12px; text-transform:uppercase; font-family:'DM Mono', monospace; color:var(--ink);">
+                            <strong style="font-size:12px; color:var(--ink);">
                                 <i class="fas fa-map-marked-alt" style="color:var(--green); margin-right:6px;"></i> Monitoramento Geográfico · Manaus / AM
                             </strong>
-                            <div style="font-size:11px; color:var(--ink-soft); display:flex; gap:14px; align-items:center;">
-                                <span><i class="fas fa-circle" style="color:#10b981; font-size:9px;"></i> Motorista Online</span>
-                                <span><i class="fas fa-circle" style="color:#f59e0b; font-size:9px;"></i> Embarque / Origem</span>
-                                <span><i class="fas fa-circle" style="color:#ef4444; font-size:9px;"></i> Destino</span>
+                            <div style="font-size:12px; color:var(--ink-soft); display:flex; gap:14px; align-items:center;">
+                                <span><i class="fas fa-circle" style="color:var(--green); font-size:12px;"></i> Motorista Online</span>
+                                <span><i class="fas fa-circle" style="color:var(--amber-ink); font-size:12px;"></i> Embarque / Origem</span>
+                                <span><i class="fas fa-circle" style="color:var(--red); font-size:12px;"></i> Destino</span>
                             </div>
                         </div>
-                        <div id="dispatch-map" style="height:440px; width:100%; border-radius:10px; border:1px solid var(--line); background:#f1f5f9; z-index:1;"></div>
+                        <div id="dispatch-map" style="height:440px; width:100%; border-radius:10px; border:1px solid var(--line); background:var(--paper); z-index:1;"></div>
                     </section>
 
                     <!-- Painel de Filtros e Busca de Corridas Operacionais -->
@@ -687,8 +630,7 @@
                 <div class="view" id="view-reports">
                     <div class="page-heading">
                         <div>
-                            <span class="eyebrow">Gestão Financeira & Operacional</span>
-                            <h2>Relatórios de Corridas & Faturamento</h2>
+                            <h2>Relatórios</h2>
                             <p>Fechamento quinzenal e mensal por passageiro, empresa convênio e motorista.</p>
                         </div>
                         <div style="display:flex; gap:10px; flex-wrap:wrap;">
@@ -704,10 +646,10 @@
                     <!-- Painel de Filtros -->
                     <section class="panel" style="margin-bottom:18px; padding:20px 24px;">
                         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; border-bottom:1px solid var(--line); padding-bottom:10px;">
-                            <strong style="font-size:12px; text-transform:uppercase; font-family:'DM Mono', monospace; color:var(--ink);">
+                            <strong style="font-size:12px; color:var(--ink);">
                                 <i class="fas fa-filter" style="color:var(--amber); margin-right:6px;"></i> Filtros do Fechamento
                             </strong>
-                            <button type="button" id="refresh-reports" class="text-link" style="font-size:11px;">
+                            <button type="button" id="refresh-reports" class="text-link" style="font-size:12px;">
                                 <i class="fas fa-rotate"></i> Atualizar Corridas
                             </button>
                         </div>
@@ -725,14 +667,14 @@
                         <!-- Seletores de Passageiro, Empresa, Status e Datas -->
                         <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:12px;">
                             <div class="form-group" style="margin-bottom:0;">
-                                <label for="report-filter-passenger" style="font-size:11px;">Filtrar por Passageiro / Empresa</label>
+                                <label for="report-filter-passenger" style="font-size:12px;">Filtrar por Passageiro / Empresa</label>
                                 <select id="report-filter-passenger" style="padding:8px 12px; font-size:12px;">
                                     <option value="ALL">Todos os Passageiros / Empresas</option>
                                 </select>
                             </div>
 
                             <div class="form-group" style="margin-bottom:0;">
-                                <label for="report-filter-status" style="font-size:11px;">Status da Corrida</label>
+                                <label for="report-filter-status" style="font-size:12px;">Status da Corrida</label>
                                 <select id="report-filter-status" style="padding:8px 12px; font-size:12px;">
                                     <option value="ALL">Todas (Concluídas + Canceladas)</option>
                                     <option value="COMPLETED" selected>Apenas Finalizadas (Concluídas)</option>
@@ -741,12 +683,12 @@
                             </div>
 
                             <div class="form-group hidden" id="custom-date-start-wrap" style="margin-bottom:0;">
-                                <label for="report-custom-start" style="font-size:11px;">Data Início</label>
+                                <label for="report-custom-start" style="font-size:12px;">Data Início</label>
                                 <input type="date" id="report-custom-start" style="padding:7px 10px; font-size:12px;">
                             </div>
 
                             <div class="form-group hidden" id="custom-date-end-wrap" style="margin-bottom:0;">
-                                <label for="report-custom-end" style="font-size:11px;">Data Fim</label>
+                                <label for="report-custom-end" style="font-size:12px;">Data Fim</label>
                                 <input type="date" id="report-custom-end" style="padding:7px 10px; font-size:12px;">
                             </div>
                         </div>
@@ -782,10 +724,10 @@
                     <!-- Resumo Consolidado por Passageiro / Empresa -->
                     <section class="panel" style="margin-bottom:18px; padding:20px 24px;" id="panel-passengers-breakdown">
                         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-                            <strong style="font-size:12px; font-family:'DM Mono', monospace; text-transform:uppercase; color:var(--ink);">
+                            <strong style="font-size:12px; color:var(--ink);">
                                 <i class="fas fa-users" style="color:var(--amber); margin-right:6px;"></i> Fechamento Consolidado por Passageiro & Empresa
                             </strong>
-                            <span style="font-size:11px; color:var(--ink-soft);">Valores acumulados no período</span>
+                            <span style="font-size:12px; color:var(--ink-soft);">Valores acumulados no período</span>
                         </div>
                         <div class="approval-table-wrap" style="border:0; margin-bottom:0;">
                             <table class="approval-table" style="min-width:100%;">
@@ -812,14 +754,14 @@
                     <div class="approval-table-wrap" style="overflow-x:auto;">
                         <div style="padding:14px 19px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center;">
                             <div>
-                                <strong style="font-size:12px; font-family:'DM Mono', monospace; color:var(--ink);" id="report-table-caption">
+                                <strong style="font-size:12px; color:var(--ink);" id="report-table-caption">
                                     Detalhamento Completo de Cada Corrida Realizada
                                 </strong>
-                                <small style="display:block; font-size:11px; color:var(--ink-soft); margin-top:2px;">
+                                <small style="display:block; font-size:12px; color:var(--ink-soft); margin-top:2px;">
                                     Exibe endereços completos de origem e destino, dados do passageiro, motorista, veículo e valores.
                                 </small>
                             </div>
-                            <span id="report-period-badge" style="font-size:11px; font-weight:700; color:var(--green);"></span>
+                            <span id="report-period-badge" style="font-size:12px; font-weight:700; color:var(--green);"></span>
                         </div>
                         <table class="approval-table" style="min-width:1150px;">
                             <thead>
@@ -850,11 +792,21 @@
                 <div class="view" id="view-security">
                     <div class="page-heading">
                         <div>
-                            <span class="eyebrow">Acesso da conta</span>
-                            <h2>Segurança</h2>
-                            <p>Altere sua senha de acesso ao centro de operações.</p>
+                            <h2>Configurações</h2>
+                            <p>Limites da operação e senha da sua conta.</p>
                         </div>
                     </div>
+
+                    <section class="panel security-panel">
+                        <h3>Limites de ociosidade</h3>
+                        <p class="muted">Contados desde que o motorista ficou disponível sem corrida. Valem para a lista, o mapa e os alertas. Nenhum motorista é suspenso por ociosidade.</p>
+                        <form id="limits-form" class="limits-form" novalidate>
+                            <div class="form-group"><label for="limit-warn">Amarelo a partir de (min)</label><input type="number" id="limit-warn" min="1" max="479" inputmode="numeric" required></div>
+                            <div class="form-group"><label for="limit-crit">Vermelho a partir de (min)</label><input type="number" id="limit-crit" min="2" max="480" inputmode="numeric" required></div>
+                            <button type="submit" class="btn btn-primary">Salvar limites</button>
+                        </form>
+                        <div id="limits-feedback" class="feedback-msg" aria-live="polite"></div>
+                    </section>
 
                     <section class="panel security-panel">
                         <div class="security-intro">
@@ -900,7 +852,6 @@
                 <div class="view" id="view-admins">
                     <div class="page-heading">
                         <div>
-                            <span class="eyebrow">Segurança &amp; Governança RBAC</span>
                             <h2>Administradores</h2>
                             <p>Gerencie níveis de acesso Master e Operacional, motoristas promovidos e trilha de auditoria imutável.</p>
                         </div>
@@ -946,7 +897,6 @@
                     <section class="panel" id="admin-grant-panel" style="margin-bottom:18px;">
                         <div class="panel-heading" style="margin-bottom:14px;">
                             <div>
-                                <span class="eyebrow">Conceder Permissões</span>
                                 <h2>Buscar Motoristas e Usuários Cadastrados</h2>
                                 <small style="display:block; color:var(--ink-soft); font-size:12px; margin-top:4px;">
                                     Motoristas promovidos mantêm todas as funções do App Motorista. Apenas Admin Master pode conceder ou revogar acessos.
@@ -968,10 +918,9 @@
                     <section class="panel" style="margin-bottom:18px; padding:0; overflow:hidden;">
                         <div style="padding:20px 24px 14px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
                             <div>
-                                <span class="eyebrow">Controle Soberano</span>
                                 <h2 style="margin:4px 0 0;">Administradores Cadastrados</h2>
                             </div>
-                            <span style="font-size:11px; color:var(--ink-soft);">Fonte oficial: <code>public.list_admin_users()</code></span>
+                            <span style="font-size:12px; color:var(--ink-soft);">Fonte oficial: <code>public.list_admin_users()</code></span>
                         </div>
                         <div class="approval-table-wrap" style="border:0; border-radius:0;">
                             <table class="approval-table">
@@ -998,10 +947,9 @@
                     <section class="panel" style="padding:0; overflow:hidden;">
                         <div style="padding:20px 24px 14px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
                             <div>
-                                <span class="eyebrow">Auditoria Imutável</span>
                                 <h2 style="margin:4px 0 0;">Histórico de Operações Administrativas</h2>
                             </div>
-                            <span style="font-size:11px; color:var(--ink-soft);">Registros protegidos contra adulteração no banco</span>
+                            <span style="font-size:12px; color:var(--ink-soft);">Registros protegidos contra adulteração no banco</span>
                         </div>
                         <div class="approval-table-wrap" style="border:0; border-radius:0;">
                             <table class="approval-table">
@@ -1037,7 +985,7 @@
                 <i class="fas fa-mobile-screen"></i> Entrada via App Passageiro
             </div>
             <h2 id="passenger-modal-title" style="margin:0 0 6px; font-size:22px; letter-spacing:-.04em;">Novo Cadastro de Passageiro</h2>
-            <p style="color:#5f6d73; font-size:12px; margin:0 0 18px;">Simule a solicitação feita pelo colaborador através do aplicativo para testar a fila de aprovação e homologação de voucher corporativo.</p>
+            <p style="color:var(--ink-soft); font-size:12px; margin:0 0 18px;">Simule a solicitação feita pelo colaborador através do aplicativo para testar a fila de aprovação e homologação de voucher corporativo.</p>
 
             <form id="passenger-sim-form" novalidate>
                 <div style="display:flex; align-items:center; gap:16px; margin-bottom:18px; padding:12px; background:var(--paper); border-radius:10px; border:1px solid var(--line);">
@@ -1045,7 +993,7 @@
                         <i class="fas fa-user"></i>
                     </div>
                     <div style="flex:1;">
-                        <label for="pass-photo-url" style="font-size:11px; font-weight:700; display:block; margin-bottom:4px;">Link / URL da Foto de Perfil (Avatar)</label>
+                        <label for="pass-photo-url" style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Link / URL da Foto de Perfil (Avatar)</label>
                         <input type="url" id="pass-photo-url" placeholder="https://exemplo.com/foto.jpg ou Base64" style="padding:7px 10px; font-size:12px;">
                     </div>
                 </div>
@@ -1117,7 +1065,7 @@
                             <option value="Aprovada" selected>Foto Aprovada</option>
                             <option value="Rejeitada">Foto Rejeitada (Solicitar Nova)</option>
                         </select>
-                        <button type="button" class="btn btn-secondary" id="btn-analyze-passenger-photo" onclick="analyzePassengerPhoto(document.getElementById('passenger-modal').dataset.editPassengerId)" style="margin-top:6px; padding:5px 9px; font-size:11px; width:auto;" disabled><i class="fas fa-camera"></i> Analisar Foto</button>
+                        <button type="button" class="btn btn-secondary" id="btn-analyze-passenger-photo" onclick="analyzePassengerPhoto(document.getElementById('passenger-modal').dataset.editPassengerId)" style="margin-top:6px; padding:5px 9px; font-size:12px; width:auto;" disabled><i class="fas fa-camera"></i> Analisar Foto</button>
                     </div>
                 </div>
 
@@ -1149,8 +1097,8 @@
             </div>
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; border-bottom:1px solid var(--line); padding-bottom:12px;">
                 <div>
-                    <h2 id="ride-detail-code" style="margin:0; font-size:20px; font-family:'DM Mono', monospace; color:var(--ink);">#SR-000000</h2>
-                    <small id="ride-detail-date" style="color:var(--ink-soft); font-size:11px;"></small>
+                    <h2 id="ride-detail-code" style="margin:0; font-size:20px; color:var(--ink);">#SR-000000</h2>
+                    <small id="ride-detail-date" style="color:var(--ink-soft); font-size:12px;"></small>
                 </div>
                 <span id="ride-detail-status-badge" class="status-badge approved">FINALIZADA</span>
             </div>
@@ -1182,7 +1130,7 @@
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; border-bottom:1px solid var(--line); padding-bottom:10px;">
                 <div>
                     <h2 id="dispatch-assign-modal-title" style="margin:0; font-size:20px;">Atribuir Motorista à Corrida</h2>
-                    <span id="dispatch-assign-ride-code" style="font-family:'DM Mono', monospace; font-size:12px; color:var(--brand); font-weight:700;"></span>
+                    <span id="dispatch-assign-ride-code" style="font-size:12px; color:var(--brand); font-weight:700;"></span>
                 </div>
                 <span id="dispatch-assign-current-status" class="status-badge pending">EM BUSCA</span>
             </div>
@@ -1203,23 +1151,23 @@
             </div>
 
             <!-- Campo Data/Hora para Agendamento Futuro -->
-            <div id="dispatch-schedule-field-wrap" class="form-group hidden" style="margin-bottom:16px; background:#eef2ff; padding:12px; border-radius:8px; border:1px solid #c7d2fe;">
+            <div id="dispatch-schedule-field-wrap" class="form-group hidden" style="margin-bottom:16px; background:var(--blue-soft); padding:12px; border-radius:8px; border:1px solid #c7d2fe;">
                 <label for="dispatch-schedule-datetime" style="font-size:12px; font-weight:700; color:#3730a3;"><i class="fas fa-clock"></i> Data e Horário Previsto do Embarque *</label>
-                <input type="datetime-local" id="dispatch-schedule-datetime" style="padding:8px 12px; font-size:13px; border-radius:6px; border:1px solid #a5b4fc; background:#fff;">
-                <small style="display:block; margin-top:4px; color:#4f46e5; font-size:11px;">O sistema verifica automaticamente se o motorista possui outro agendamento conflitante no intervalo de ±45 minutos.</small>
+                <input type="datetime-local" id="dispatch-schedule-datetime" style="padding:8px 12px; font-size:13px; border-radius:6px; border:1px solid #a5b4fc; background:var(--white);">
+                <small style="display:block; margin-top:4px; color:var(--blue); font-size:12px;">O sistema verifica automaticamente se o motorista possui outro agendamento conflitante no intervalo de ±45 minutos.</small>
             </div>
 
             <!-- Campo Justificativa de Reatribuição (se a corrida já possuir motorista) -->
-            <div id="dispatch-reassign-reason-wrap" class="form-group hidden" style="margin-bottom:16px; background:#fff1f2; padding:12px; border-radius:8px; border:1px solid #fecdd3;">
-                <label for="dispatch-reassign-reason" style="font-size:12px; font-weight:700; color:#be123c;"><i class="fas fa-triangle-exclamation"></i> Justificativa Obrigatória de Reatribuição *</label>
-                <input type="text" id="dispatch-reassign-reason" placeholder="Informe o motivo da substituição do motorista para registro de auditoria..." style="padding:8px 12px; font-size:12px; border-radius:6px; border:1px solid #fda4af; background:#fff; width:100%;">
+            <div id="dispatch-reassign-reason-wrap" class="form-group hidden" style="margin-bottom:16px; background:var(--red-soft); padding:12px; border-radius:8px; border:1px solid var(--line);">
+                <label for="dispatch-reassign-reason" style="font-size:12px; font-weight:700; color:var(--red);"><i class="fas fa-triangle-exclamation"></i> Justificativa Obrigatória de Reatribuição *</label>
+                <input type="text" id="dispatch-reassign-reason" placeholder="Informe o motivo da substituição do motorista para registro de auditoria..." style="padding:8px 12px; font-size:12px; border-radius:6px; border:1px solid #fda4af; background:var(--white); width:100%;">
             </div>
 
             <!-- Seletor e Lista de Motoristas Elegíveis Ordenados por Proximidade -->
             <div style="margin-bottom:12px;">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:6px;">
                     <label style="font-size:12px; font-weight:700;">Motoristas Elegíveis (Ordenados pela Proximidade do Embarque):</label>
-                    <input type="text" id="dispatch-driver-search" placeholder="Filtrar por nome, veículo ou placa..." style="padding:6px 10px; font-size:11.5px; border-radius:6px; border:1px solid var(--line); min-width:220px;">
+                    <input type="text" id="dispatch-driver-search" placeholder="Filtrar por nome, veículo ou placa..." style="padding:6px 10px; font-size:12px; border-radius:6px; border:1px solid var(--line); min-width:220px;">
                 </div>
 
                 <div id="dispatch-pick-map" class="hidden" role="group" aria-label="Mapa do embarque e dos motoristas elegíveis" style="height:220px; border:1px solid var(--line); border-radius:8px; margin-bottom:8px; z-index:1;"></div>
@@ -1346,19 +1294,19 @@
                 <i class="fas fa-id-card"></i> Gestão da Frota & Parceiros
             </div>
             <h2 id="driver-modal-title" style="margin:0 0 6px; font-size:22px; letter-spacing:-.04em;">Cadastrar Novo Motorista</h2>
-            <p style="color:#5f6d73; font-size:12px; margin:0 0 18px;">Cadastre motoristas definindo a foto de perfil, categoria operacional exclusiva e regra de corridas autorizadas.</p>
+            <p style="color:var(--ink-soft); font-size:12px; margin:0 0 18px;">Cadastre motoristas definindo a foto de perfil, categoria operacional exclusiva e regra de corridas autorizadas.</p>
 
             <form id="driver-form" novalidate>
                 <input type="hidden" id="driver-modal-id" value="">
 
                 <div style="display:flex; align-items:center; gap:16px; margin-bottom:18px; padding:12px; background:var(--paper); border-radius:10px; border:1px solid var(--line);">
-                    <div id="driver-modal-avatar-preview" style="width:54px; height:54px; border-radius:50%; background:var(--amber-soft); color:#925c0a; display:flex; align-items:center; justify-content:center; font-size:22px; overflow:hidden; flex-shrink:0; border:2px solid var(--amber);">
+                    <div id="driver-modal-avatar-preview" style="width:54px; height:54px; border-radius:50%; background:var(--amber-soft); color:var(--amber-ink); display:flex; align-items:center; justify-content:center; font-size:22px; overflow:hidden; flex-shrink:0; border:2px solid var(--amber);">
                         <i class="fas fa-id-card"></i>
                     </div>
                     <div style="flex:1;">
-                        <label for="driver-photo-url" style="font-size:11px; font-weight:700; display:block; margin-bottom:4px;">Link / URL da Foto de Perfil (Avatar)</label>
+                        <label for="driver-photo-url" style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Link / URL da Foto de Perfil (Avatar)</label>
                         <input type="url" id="driver-photo-url" placeholder="https://exemplo.com/foto-motorista.jpg ou Base64" style="padding:7px 10px; font-size:12px;">
-                        <button type="button" class="btn btn-secondary" id="btn-analyze-driver-photo" onclick="analyzeDriverPhoto(document.getElementById('driver-modal-id').value)" style="margin-top:6px; padding:5px 9px; font-size:11px; width:auto;" disabled><i class="fas fa-camera"></i> Analisar Foto</button>
+                        <button type="button" class="btn btn-secondary" id="btn-analyze-driver-photo" onclick="analyzeDriverPhoto(document.getElementById('driver-modal-id').value)" style="margin-top:6px; padding:5px 9px; font-size:12px; width:auto;" disabled><i class="fas fa-camera"></i> Analisar Foto</button>
                     </div>
                 </div>
 
@@ -1390,7 +1338,7 @@
                         <option value="particular">👤 Motorista Particular (Recebe os DOIS: Voucher e Corridas Particulares)</option>
                         <option value="empresa">🏢 Frota Corporativa / Empresa (Recebe EXCLUSIVAMENTE Corridas em Voucher)</option>
                     </select>
-                    <small id="driver-category-help" style="display:block; margin-top:5px; font-size:11px; color:var(--ink-soft); line-height:1.4;">
+                    <small id="driver-category-help" style="display:block; margin-top:5px; font-size:12px; color:var(--ink-soft); line-height:1.4;">
                         ℹ️ <strong>Particular:</strong> PIX (80% motorista e 20% empresa) e Voucher conforme elegibilidade (100% motorista).<br>
                         ℹ️ <strong>Empresa:</strong> recebe exclusivamente vouchers corporativos faturados por convênio.
                     </small>
@@ -1410,7 +1358,7 @@
                 <div class="form-grid">
                     <div class="form-group">
                         <label for="driver-car-plate">Placa do Veículo *</label>
-                        <input type="text" id="driver-car-plate" placeholder="Ex: PHA-4E21 / QZZ-1A90" style="text-transform:uppercase;">
+                        <input type="text" id="driver-car-plate" placeholder="Ex: PHA-4E21 / QZZ-1A90" style="">
                     </div>
                     <div class="form-group">
                         <label for="driver-car-color">Cor do Veículo</label>
@@ -1472,7 +1420,7 @@
                 <i class="fas fa-building"></i> Gestão Corporativa & Convênios
             </div>
             <h2 id="company-modal-title" style="margin:0 0 6px; font-size:22px; letter-spacing:-.04em;">Cadastrar Empresa Conveniada</h2>
-            <p style="color:#5f6d73; font-size:12px; margin:0 0 18px;">Preencha os dados da empresa conveniada para habilitar o faturamento por voucher e o vínculo de passageiros.</p>
+            <p style="color:var(--ink-soft); font-size:12px; margin:0 0 18px;">Preencha os dados da empresa conveniada para habilitar o faturamento por voucher e o vínculo de passageiros.</p>
 
             <form id="company-form" novalidate>
                 <input type="hidden" id="company-id" value="">
@@ -1593,7 +1541,7 @@
                 <i class="fas fa-mobile-screen"></i> Simulação do App · Solicitação de Alteração
             </div>
             <h2 id="alteration-sim-title" style="margin:0 0 6px; font-size:22px; letter-spacing:-.04em;">Solicitar Alteração Cadastral</h2>
-            <p style="color:#5f6d73; font-size:12px; margin:0 0 18px;">
+            <p style="color:var(--ink-soft); font-size:12px; margin:0 0 18px;">
                 <strong>Regra Geral:</strong> Os dados NÃO são atualizados diretamente. A solicitação entra em status <em>"Aguardando aprovação"</em> até validação pela administração.
             </p>
 
@@ -1658,7 +1606,7 @@
                 <i class="fas fa-ban"></i> Reprovar Alteração Cadastral
             </div>
             <h2 id="alt-reject-title" style="margin:0 0 6px; font-size:20px; letter-spacing:-.04em;">Motivo da Reprovação</h2>
-            <p style="color:#5f6d73; font-size:12px; margin:0 0 16px;">Informe a justificativa da recusa. Os dados oficiais serão preservados e o usuário será orientado.</p>
+            <p style="color:var(--ink-soft); font-size:12px; margin:0 0 16px;">Informe a justificativa da recusa. Os dados oficiais serão preservados e o usuário será orientado.</p>
 
             <form id="alt-reject-form" novalidate>
                 <input type="hidden" id="alt-reject-id" value="">
@@ -1690,7 +1638,7 @@
                 <i class="fas fa-key"></i> Recuperação de Acesso
             </div>
             <h2 id="forgot-password-title" style="margin:0 0 6px; font-size:20px; letter-spacing:-.04em;">Redefinir Senha</h2>
-            <p style="color:#5f6d73; font-size:12px; margin:0 0 16px;">
+            <p style="color:var(--ink-soft); font-size:12px; margin:0 0 16px;">
                 Informe seu e-mail cadastrado. Enviaremos as instruções com link seguro para você redefinir sua senha de acesso.
             </p>
 
@@ -1723,7 +1671,7 @@
                 <i class="fas fa-shield-halved"></i> Criar Nova Senha
             </div>
             <h2 id="reset-password-title" style="margin:0 0 6px; font-size:20px; letter-spacing:-.04em;">Nova Senha de Acesso</h2>
-            <p style="color:#5f6d73; font-size:12px; margin:0 0 16px;">
+            <p style="color:var(--ink-soft); font-size:12px; margin:0 0 16px;">
                 Crie uma nova senha segura para sua conta de administrador (mínimo de 6 caracteres).
             </p>
 
@@ -1783,7 +1731,7 @@
                 </select>
             </div>
 
-            <div id="admin-role-modal-warning" style="background:var(--amber-soft); border:1px solid #f5d083; border-radius:8px; padding:10px 12px; font-size:11.5px; color:#7c4a03; margin-bottom:14px;"></div>
+            <div id="admin-role-modal-warning" style="background:var(--amber-soft); border:1px solid var(--line); border-radius:8px; padding:10px 12px; font-size:12px; color:var(--amber-ink); margin-bottom:14px;"></div>
 
             <div id="admin-role-modal-feedback" class="feedback-msg" aria-live="polite"></div>
 
@@ -1804,7 +1752,8 @@
     <!-- Leaflet Map JS (Livre e sem chaves de API pagas) -->
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
     <!-- Script exclusivo do admin -->
-    <script src="admin-script.js?v=google2412"></script>
+    <script src="admin-ops.js?v=central2412"></script>
+    <script src="admin-script.js?v=central2412"></script>
 </body>
 
 </html>

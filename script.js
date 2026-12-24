@@ -21,26 +21,10 @@
     const modal = document.getElementById("promo-modal");
     const closeModal = document.getElementById("close-modal");
 
-    // Observer para animações de reveal
-    const revealObserver = new IntersectionObserver(
-      (entries, observer) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            entry.target.classList.add("active");
-            observer.unobserve(entry.target);
-          }
-        });
-      },
-      { threshold: 0.12, rootMargin: "0px 0px -35px 0px" }
-    );
-
     // Alternância de tema claro/escuro
     const themeToggle = document.getElementById("theme-toggle");
-    const themeIcon = themeToggle?.querySelector("i");
     const setTheme = (dark) => {
       document.body.classList.toggle("dark-mode", dark);
-      themeIcon?.classList.toggle("fa-moon", !dark);
-      themeIcon?.classList.toggle("fa-sun", dark);
       themeToggle?.setAttribute(
         "aria-label",
         dark ? "Ativar modo claro" : "Ativar modo escuro"
@@ -65,46 +49,23 @@
     navToggle?.addEventListener("click", () => {
       const open = navLinks.classList.toggle("open");
       navToggle.setAttribute("aria-expanded", String(open));
-      navToggle.querySelector("i").classList.toggle("fa-bars", !open);
-      navToggle.querySelector("i").classList.toggle("fa-xmark", open);
+      navToggle.setAttribute("aria-label", open ? "Fechar menu" : "Abrir menu");
     });
 
     navLinks?.querySelectorAll("a").forEach((link) => {
       link.addEventListener("click", () => {
         navLinks.classList.remove("open");
         navToggle?.setAttribute("aria-expanded", "false");
-        navToggle?.querySelector("i")?.classList.replace("fa-xmark", "fa-bars");
       });
     });
 
-    document
-      .querySelectorAll(".reveal")
-      .forEach((element) => revealObserver.observe(element));
-
-    // Efeito de movimento 3D e luz interativa nos cards
-    const applyCardEffects = (cards) => {
-      cards.forEach((card) => {
-        card.addEventListener("mousemove", (e) => {
-          const rect = card.getBoundingClientRect();
-          const x = e.clientX - rect.left;
-          const y = e.clientY - rect.top;
-          card.style.setProperty("--mouse-x", `${x}px`);
-          card.style.setProperty("--mouse-y", `${y}px`);
-
-          const centerX = rect.width / 2;
-          const centerY = rect.height / 2;
-          const rotateX = ((y - centerY) / centerY) * -4;
-          const rotateY = ((x - centerX) / centerX) * 4;
-          card.style.transform = `perspective(1000px) rotateX(${rotateX.toFixed(2)}deg) rotateY(${rotateY.toFixed(2)}deg) translateY(-10px) scale(1.015)`;
-        });
-
-        card.addEventListener("mouseleave", () => {
-          card.style.transform = "";
-        });
-      });
-    };
-
-    applyCardEffects(document.querySelectorAll(".solution-card"));
+    // O botão de suporte sai da frente do formulário, do contato e do rodapé.
+    const float = document.querySelector(".whatsapp"), over = new Set();
+    const floatObserver = new IntersectionObserver((entries) => {
+      entries.forEach((e) => (e.isIntersecting ? over.add(e.target) : over.delete(e.target)));
+      float?.classList.toggle("away", over.size > 0);
+    });
+    document.querySelectorAll("#passenger-register-form, #contato, footer").forEach((el) => floatObserver.observe(el));
 
     // Modal de Anúncio / Promoção
     const closeAnnouncement = () => {
@@ -137,24 +98,24 @@
       const targetUrl = appConfig?.URL;
       if (!targetUrl) return;
       const appTitle =
-        appConfig?.NAME ||
+        appConfig?.SHORT_NAME ||
         (isMotorista
-          ? "SR Motorista (MobiPro 360)"
-          : "SR Logística Passageiro");
+          ? "SR Motorista"
+          : "SR Passageiro");
       const qrCode =
         appConfig?.QR_CODE ||
         (isMotorista
           ? "assets/img/qr-motorista.png"
           : "assets/img/qr-passageiro.png");
 
-      if (pwaModalTitle) pwaModalTitle.textContent = `Como Instalar: ${appTitle}`;
+      if (pwaModalTitle) pwaModalTitle.textContent = `Como instalar o ${appTitle}`;
       if (pwaModalQr) {
         pwaModalQr.src = qrCode;
         pwaModalQr.alt = `QR Code ${appTitle}`;
       }
       if (pwaModalLaunchBtn) {
         pwaModalLaunchBtn.href = targetUrl;
-        pwaModalLaunchBtn.innerHTML = `<i class="fas fa-arrow-up-right-from-square"></i> Acessar / Instalar ${appTitle}`;
+        pwaModalLaunchBtn.innerHTML = `Abrir o ${appTitle}`;
       }
       pwaModal.classList.remove("hidden");
     };
@@ -256,7 +217,7 @@
 
         if (passBtn) {
           passBtn.disabled = true;
-          passBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Autenticando e gravando cadastro...';
+          passBtn.innerHTML = 'Autenticando e gravando cadastro...';
         }
         if (passFeedback) passFeedback.style.display = "none";
 
@@ -330,12 +291,12 @@
               passFeedback.style.display = "block";
               passFeedback.className = "pass-feedback success";
               passFeedback.innerHTML = `
-                <strong><i class="fas fa-envelope-open-text"></i> Confirme seu E-mail para Concluir!</strong><br>
-                Enviamos um link de confirmação para <strong>${email}</strong>.<br>
+                <strong>Confirme seu E-mail para Concluir!</strong><br>
+                Enviamos um link de confirmação para <strong>${escapeHTML(email)}</strong>.<br>
                 <small style="display:block; margin:6px 0 8px; color:inherit; opacity:0.9;">
                   Por segurança, seu cadastro na central da SR Logística só é efetivado após você clicar no link enviado ao seu e-mail.
                 </small>
-                ${safeZapUrl ? `<a href="${safeZapUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block; margin-top:6px; background:#268269; color:#fff; padding:8px 16px; border-radius:8px; font-weight:700; text-decoration:none;"><i class="fab fa-whatsapp"></i> Suporte: ${srCfg.SUPPORT?.phone1 || "+55 (92) 8416-2443"}</a>` : ""}
+                ${safeZapUrl ? `<a href="${safeZapUrl}" target="_blank" rel="noopener noreferrer" class="btn">Suporte: ${srCfg.SUPPORT?.phone1 || "+55 (92) 8416-2443"}</a>` : ""}
               `;
             }
             passForm.reset();
@@ -425,12 +386,12 @@
             passFeedback.style.display = "block";
             passFeedback.className = "pass-feedback success";
             passFeedback.innerHTML = `
-              <strong><i class="fas fa-circle-check"></i> Cadastro Gravado e Enviado para Aprovação!</strong><br>
+              <strong>Cadastro Gravado e Enviado para Aprovação!</strong><br>
               Sua conta foi autenticada e registrada com sucesso na central da SR Logística.<br>
               <small style="display:block; margin:6px 0 8px; color:inherit; opacity:0.9;">
-                <i class="fas fa-circle-info"></i> O faturamento via <strong>Voucher Corporativo</strong> será ativado após análise administrativa.
+                O faturamento via <strong>Voucher Corporativo</strong> será ativado após análise administrativa.
               </small>
-              ${safeZapUrl ? `<a href="${safeZapUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block; margin-top:6px; background:#268269; color:#fff; padding:8px 16px; border-radius:8px; font-weight:700; text-decoration:none;"><i class="fab fa-whatsapp"></i> Agilizar Homologação via WhatsApp</a>` : ""}
+              ${safeZapUrl ? `<a href="${safeZapUrl}" target="_blank" rel="noopener noreferrer" class="btn">Agilizar Homologação via WhatsApp</a>` : ""}
             `;
           }
 
@@ -440,12 +401,12 @@
           if (passFeedback) {
             passFeedback.style.display = "block";
             passFeedback.className = "pass-feedback error";
-            passFeedback.innerHTML = `<strong>Erro ao concluir cadastro:</strong> ${err.message || "Tente novamente ou fale conosco no WhatsApp."}`;
+            passFeedback.innerHTML = `<strong>Erro ao concluir cadastro:</strong> ${escapeHTML(err.message || "Tente novamente ou fale conosco no WhatsApp.")}`;
           }
         } finally {
           if (passBtn) {
             passBtn.disabled = false;
-            passBtn.innerHTML = '<i class="fas fa-paper-plane"></i> Enviar Cadastro de Passageiro';
+            passBtn.innerHTML = 'Enviar Cadastro de Passageiro';
           }
         }
       });
@@ -459,14 +420,14 @@
     try {
       const { data: posts, error } = await supabase
         .from("posts")
-        .select("id,type,title,content,created_at")
+        .select("id,type,title,content,created_at,image_url")
         .order("created_at", { ascending: false });
 
       if (error) throw error;
 
       if (!posts?.length) {
         postsContainer.innerHTML =
-          '<p class="loading-text">Nenhuma atualização no momento.</p>';
+          '<p class="loading-text">Nenhum comunicado no momento.</p>';
         return;
       }
 
@@ -474,10 +435,9 @@
         .map((post) => {
           const promo = post.type === "promo";
           return `
-            <article class="post-card ${promo ? "promo-card" : ""} reveal active">
-              <span class="post-badge">
-                <i class="fas ${promo ? "fa-tag" : "fa-bullhorn"}"></i>
-                ${promo ? "PROMOÇÃO" : "AVISO OPERACIONAL"}
+            <article class="post-card ${promo ? "promo-card" : ""} ">
+              <span class="tag">
+                ${promo ? "Promoção" : "Aviso operacional"}
               </span>
               <h3 class="post-title">${escapeHTML(post.title)}</h3>
               <p class="post-content">${escapeHTML(post.content)}</p>
@@ -487,15 +447,13 @@
         })
         .join("");
 
-      applyCardEffects(postsContainer.querySelectorAll(".post-card"));
-
       const lastClosed = Number(
         localStorage.getItem("sr_modal_closed_time") || 0
       );
       if (Date.now() - lastClosed > 86400000 && modal) {
         const latest = posts[0];
         document.getElementById("modal-badge").textContent =
-          latest.type === "promo" ? "PROMOÇÃO" : "AVISO OPERACIONAL";
+          latest.type === "promo" ? "Promoção" : "Aviso operacional";
         document.getElementById("modal-title").textContent = latest.title;
         document.getElementById("modal-text").textContent = latest.content;
 
@@ -509,7 +467,7 @@
       }
     } catch (error) {
       postsContainer.innerHTML =
-        '<p class="loading-text">As atualizações estarão disponíveis em breve.</p>';
+        '<p class="loading-text">Não foi possível carregar os comunicados agora.</p>';
       console.error("Erro ao carregar atualizações:", error);
     }
   });

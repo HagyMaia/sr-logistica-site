@@ -77,6 +77,15 @@ let customReportEnd = "";
 
 // O monitor de sessão em tempo real é configurado em setupAuthStateListener() na inicialização
 
+const LOCATION_FIELDS = new Set(["latitude", "longitude", "lat", "lng", "last_location_at", "updated_at"]);
+function onlyLocationChanged({ eventType, new: row }) {
+  const known = eventType === "UPDATE" && motoristasCache.find((m) => m.id === row?.id);
+  if (!known) return false;
+  const same = MOTORISTA_COLUNAS.split(",").every((k) => LOCATION_FIELDS.has(k) || !(k in row) || JSON.stringify(row[k]) === JSON.stringify(known[k]));
+  if (same) for (const k of LOCATION_FIELDS) if (k in row) known[k] = row[k];
+  return same;
+}
+
 // Sincronização em tempo real via Supabase Realtime
 function setupRealtimeSubscriptions() {
   if (!supabaseClient || typeof supabaseClient.channel !== "function") return;
@@ -93,8 +102,10 @@ function setupRealtimeSubscriptions() {
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "motoristas" },
-        () => {
-          loadMotoristas();
+        (change) => {
+          window.srOps?.poke();
+          // Posição nova chega a cada poucos segundos: atualiza a linha sem recarregar a frota inteira.
+          if (!onlyLocationChanged(change)) loadMotoristas();
         }
       )
       .on(
@@ -108,6 +119,7 @@ function setupRealtimeSubscriptions() {
         "postgres_changes",
         { event: "*", schema: "public", table: "rides" },
         () => {
+          window.srOps?.poke();
           loadDispatchRides();
           loadCorridasReports();
         }
@@ -145,7 +157,7 @@ function setupRealtimeSubscriptions() {
         .subscribe();
     }
 
-    supabaseClient.channel("admin-realtime-sync").subscribe();
+    supabaseClient.channel("admin-realtime-sync").subscribe((status) => window.srOps?.realtime(status === "SUBSCRIBED"));
 
     // Garante a fila atualizada mesmo se o Realtime cair. Não interrompe uma inspeção aberta.
     const refreshPhotoQueue = async () => {
@@ -164,6 +176,8 @@ function setupRealtimeSubscriptions() {
 function initAdmin() {
   setupNavigation();
   setupDispatchModule();
+  window.srOps?.setup();
+  setupTheme();
   setupAdminsModule();
   setupPasswordToggles();
   setupLoginForm();
@@ -512,7 +526,7 @@ window.requestPhotoUpload = async function(id, type) {
 
 function photoActionHTML(row, type) {
   const driver = type === "driver";
-  const style = "padding:4px 8px; font-size:11px; min-height:28px; margin-right:4px;";
+  const style = "padding:4px 8px; font-size:12px; min-height:28px; margin-right:4px;";
   if (hasPhotoSubmission(row.id, type))
     return `<button class="btn btn-secondary" style="${style}" onclick="${driver ? "analyzeDriverPhoto" : "analyzePassengerPhoto"}('${row.id}')" title="Analisar foto"><i class="fas fa-camera"></i> Analisar Foto</button>`;
   return `<button class="btn btn-secondary" style="${style}" onclick="requestPhotoUpload('${row.id}', '${type}')" title="${row.foto_motivo_rejeicao ? "Envio já solicitado. Clique para repetir." : "Nenhuma foto submetida"}"><i class="fas fa-paper-plane"></i> ${row.foto_motivo_rejeicao ? "Foto solicitada" : "Solicitar foto"}</button>`;
@@ -891,6 +905,7 @@ function showLogin() {
   const dash = document.getElementById("dashboard-container");
   if (login) login.classList.remove("hidden");
   if (dash) dash.classList.add("hidden");
+  window.srOps?.stop();
 }
 
 let isDataLoaded = false;
@@ -909,6 +924,7 @@ function showDashboard() {
     isDataLoaded = true;
     loadAllData();
   }
+  window.srOps?.start();
 }
 
 // Feedback visual padronizado no login
@@ -1455,6 +1471,29 @@ function setupNavigation() {
   }
 }
 
+const dashboardReady = () => !document.getElementById("dashboard-container")?.classList.contains("hidden");
+
+function setupTheme() {
+  const btn = document.getElementById("theme-toggle");
+  const paint = () => {
+    const dark = document.documentElement.dataset.theme === "dark";
+    if (btn) { btn.innerHTML = `<i class="fas fa-${dark ? "sun" : "moon"}" aria-hidden="true"></i>`; btn.setAttribute("aria-label", dark ? "Usar modo claro" : "Usar modo escuro"); }
+  };
+  btn?.addEventListener("click", () => {
+    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem("sr_admin_theme", next); } catch { /* sem armazenamento */ }
+    paint();
+  });
+  paint();
+  const shell = document.getElementById("dashboard-container"), fold = document.getElementById("fold-menu");
+  const setFold = (on) => { shell?.classList.toggle("folded", on); fold?.setAttribute("aria-expanded", String(!on)); fold?.setAttribute("aria-label", on ? "Expandir menu" : "Recolher menu"); };
+  try { setFold(localStorage.getItem("sr_admin_menu") === "1"); } catch { /* sem armazenamento */ }
+  fold?.addEventListener("click", () => { const on = !shell.classList.contains("folded"); setFold(on); try { localStorage.setItem("sr_admin_menu", on ? "1" : "0"); } catch { /* sem armazenamento */ } });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelector(".sidebar.open")?.classList.remove("open"); });
+  document.addEventListener("click", (e) => { if (!e.target.closest(".sidebar, #mobile-menu")) document.querySelector(".sidebar.open")?.classList.remove("open"); });
+}
+
 function switchView(viewId) {
   if (viewId === "admins" && !isMigration016Enabled()) {
     viewId = "overview";
@@ -1474,23 +1513,25 @@ function switchView(viewId) {
 
   if (targetView) targetView.classList.add("active-view");
   if (targetLink) targetLink.classList.add("active");
+  document.querySelectorAll(".side-link").forEach((l) => l === targetLink ? l.setAttribute("aria-current", "page") : l.removeAttribute("aria-current"));
 
   const titleElem = document.getElementById("dashboard-title");
   if (titleElem) {
     const titles = {
-      overview: "Visão Geral",
-      alterations: "Solicitações de Alteração Cadastral",
-      "passenger-approvals": "Aprovações de Passageiros",
-      approvals: "Aprovações de Motoristas",
-      passengers: "Passageiros Homologados",
-      drivers: "Motoristas Cadastrados",
-      companies: "Empresas Conveniadas & Corporativo",
-      reports: "Relatórios de Corridas & Faturamento",
-      dispatch: "Central de Despacho & Agendamento Operacional",
-      payments: "Pagamentos Pix",
+      overview: "Visão geral",
+      ops: "Central de Operações",
+      alterations: "Alterações cadastrais",
+      "passenger-approvals": "Aprovação de passageiros",
+      approvals: "Aprovação de motoristas",
+      passengers: "Passageiros",
+      drivers: "Motoristas",
+      companies: "Empresas e vouchers",
+      reports: "Relatórios",
+      dispatch: "Corridas e agendamentos",
+      payments: "Financeiro",
       posts: "Comunicados",
-      admins: "Administradores & Controle RBAC",
-      security: "Segurança",
+      admins: "Administradores",
+      security: "Configurações",
     };
     titleElem.textContent = titles[viewId] || "Painel Admin";
   }
@@ -1516,6 +1557,9 @@ function switchView(viewId) {
       }
     }, 200);
   }
+
+  if (viewId === "overview" || viewId === "ops") window.srOps?.show();
+  if (dashboardReady()) history.replaceState(null, "", "#" + viewId);
 
   // Fecha o menu mobile ao navegar
   const sidebar = document.querySelector(".sidebar");
@@ -1611,7 +1655,7 @@ async function loadPixPayments() {
           <td>${escapeHtml(r.driver_name || "—")}</td>
           <td><strong>${Number(r.amount).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</strong></td>
           <td>${PIX_STATUS_LABELS[r.status] || escapeHtml(r.status)}${r.paid_at ? `<br><small>${when(r.paid_at)}</small>` : ""}${
-            r.attention ? `<br><small style="color:#b91c1c">${escapeHtml(r.attention)}</small>` : ""}${
+            r.attention ? `<br><small style="color:var(--red)">${escapeHtml(r.attention)}</small>` : ""}${
             r.refund_reason ? `<br><small>Motivo: ${escapeHtml(r.refund_reason)}</small>` : ""}</td>
           <td>${RIDE_STATUS_LABELS[r.ride_status] || escapeHtml(r.ride_status || "—")}</td>
           <td><details><summary>Histórico</summary><ul style="padding-left:16px">${history || "<li>Sem eventos</li>"}</ul>
@@ -1933,7 +1977,7 @@ function renderOverviewApprovals() {
   }
   if (!pendingPhotos.length && pendingAlterations.length === 0 && pendingPassengers.length === 0 && pendingDrivers.length === 0) {
     container.innerHTML =
-      '<p class="loading-state"><i class="fas fa-check-circle" style="color:#268269;"></i> Nenhuma solicitação pendente no momento.</p>';
+      '<p class="loading-state"><i class="fas fa-check-circle" style="color:var(--green);"></i> Nenhuma solicitação pendente no momento.</p>';
     return;
   }
 
@@ -1960,7 +2004,7 @@ function renderOverviewApprovals() {
     html += `
       <div class="approval-row" style="display:flex; justify-content:space-between; align-items:center; padding:12px; border-bottom:1px solid var(--line); background:#fffdfa;">
         <div style="display:flex; align-items:center; gap:12px;">
-          <div class="person-avatar" style="background:#ffedd5; color:#c2410c;">
+          <div class="person-avatar" style="background:#ffedd5; color:var(--amber-ink);">
             <i class="fas fa-file-pen"></i>
           </div>
           <div>
@@ -1973,10 +2017,10 @@ function renderOverviewApprovals() {
           </div>
         </div>
         <div style="display:flex; gap:6px; flex-shrink:0;">
-          <button class="btn btn-primary" style="padding:5px 10px; font-size:11px; min-height:28px; width:auto;" onclick="switchView('alterations')" title="Revisar Comparativo e Decidir">
+          <button class="btn btn-primary" style="padding:5px 10px; font-size:12px; min-height:28px; width:auto;" onclick="switchView('alterations')" title="Revisar Comparativo e Decidir">
             <i class="fas fa-eye"></i> Revisar
           </button>
-          <button class="btn btn-secondary" style="padding:5px 10px; font-size:11px; min-height:28px; width:auto;" onclick="aprovarAlteracao('${s.id}')" title="Aprovar e atualizar dados oficiais">
+          <button class="btn btn-secondary" style="padding:5px 10px; font-size:12px; min-height:28px; width:auto;" onclick="aprovarAlteracao('${s.id}')" title="Aprovar e atualizar dados oficiais">
             <i class="fas fa-check" style="color:var(--green);"></i>
           </button>
         </div>
@@ -2012,13 +2056,13 @@ function renderOverviewApprovals() {
           </div>
         </div>
         <div style="display:flex; gap:6px; flex-shrink:0;">
-          <button class="btn btn-primary" style="padding:5px 10px; font-size:11px; min-height:28px; width:auto;" onclick="approvePassenger('${p.id}')" title="Aprovar passageiro">
+          <button class="btn btn-primary" style="padding:5px 10px; font-size:12px; min-height:28px; width:auto;" onclick="approvePassenger('${p.id}')" title="Aprovar passageiro">
             <i class="fas fa-check"></i> Aprovar
           </button>
-          <button class="btn btn-secondary" style="padding:5px 8px; font-size:11px; min-height:28px;" onclick="rejectPassenger('${p.id}')" title="Desativar / Reprovar">
-            <i class="fas fa-ban" style="color:#be7b20;"></i>
+          <button class="btn btn-secondary" style="padding:5px 8px; font-size:12px; min-height:28px;" onclick="rejectPassenger('${p.id}')" title="Desativar / Reprovar">
+            <i class="fas fa-ban" style="color:var(--amber-ink);"></i>
           </button>
-          <button class="btn btn-secondary" style="padding:5px 8px; font-size:11px; min-height:28px;" onclick="deletePassenger('${p.id}')" title="Excluir permanentemente">
+          <button class="btn btn-secondary" style="padding:5px 8px; font-size:12px; min-height:28px;" onclick="deletePassenger('${p.id}')" title="Excluir permanentemente">
             <i class="fas fa-trash-can" style="color:var(--red);"></i>
           </button>
         </div>
@@ -2057,13 +2101,13 @@ function renderOverviewApprovals() {
           </div>
         </div>
         <div style="display:flex; gap:6px; flex-shrink:0;">
-          <button class="btn btn-primary" style="padding:5px 10px; font-size:11px; min-height:28px; width:auto;" onclick="approveDriver('${m.id}')">
+          <button class="btn btn-primary" style="padding:5px 10px; font-size:12px; min-height:28px; width:auto;" onclick="approveDriver('${m.id}')">
             <i class="fas fa-check"></i> Aprovar
           </button>
-          <button class="btn btn-secondary" style="padding:5px 8px; font-size:11px; min-height:28px;" onclick="rejectDriver('${m.id}')" title="Desativar / Reprovar">
-            <i class="fas fa-ban" style="color:#be7b20;"></i>
+          <button class="btn btn-secondary" style="padding:5px 8px; font-size:12px; min-height:28px;" onclick="rejectDriver('${m.id}')" title="Desativar / Reprovar">
+            <i class="fas fa-ban" style="color:var(--amber-ink);"></i>
           </button>
-          <button class="btn btn-secondary" style="padding:5px 8px; font-size:11px; min-height:28px;" onclick="deleteDriver('${m.id}')" title="Excluir permanentemente">
+          <button class="btn btn-secondary" style="padding:5px 8px; font-size:12px; min-height:28px;" onclick="deleteDriver('${m.id}')" title="Excluir permanentemente">
             <i class="fas fa-trash-can" style="color:var(--red);"></i>
           </button>
         </div>
@@ -2240,14 +2284,14 @@ function renderSolicitacoes() {
             `}
             <div>
               <strong style="display:block; font-size:12.5px;">${escapeHtml(s.usuario_nome)}</strong>
-              <span class="tag-dept" style="font-size:9.5px;">${isPass ? '👤 Passageiro' : '🚗 Motorista'}</span>
+              <span class="tag-dept" style="font-size:12px;">${isPass ? '👤 Passageiro' : '🚗 Motorista'}</span>
             </div>
           </div>
         </td>
         <td>
           <div style="display:flex; flex-direction:column; gap:4px;">
             <span class="alteration-type-tag"><i class="fas fa-tag"></i> ${typeTagLabel}</span>
-            <small style="color:var(--ink-soft); font-size:11px; line-height:1.35;">
+            <small style="color:var(--ink-soft); font-size:12px; line-height:1.35;">
               ${s.justificativa ? escapeHtml(s.justificativa) : 'Sem justificativa informada pelo usuário.'}
             </small>
           </div>
@@ -2257,23 +2301,23 @@ function renderSolicitacoes() {
         </td>
         <td>
           <span class="status-badge ${statusBadgeClass}">${statusLabel}</span>
-          <small style="color:var(--ink-soft); display:block; margin-top:4px; font-size:10px;">${dateStr}</small>
-          ${s.analisado_por ? `<small style="color:var(--green); display:block; font-size:9px;">Por: ${escapeHtml(s.analisado_por)}</small>` : ''}
-          ${s.motivo_rejeicao ? `<small style="color:var(--red); display:block; font-size:9px; font-weight:700;">Motivo: ${escapeHtml(s.motivo_rejeicao)}</small>` : ''}
+          <small style="color:var(--ink-soft); display:block; margin-top:4px; font-size:12px;">${dateStr}</small>
+          ${s.analisado_por ? `<small style="color:var(--green); display:block; font-size:12px;">Por: ${escapeHtml(s.analisado_por)}</small>` : ''}
+          ${s.motivo_rejeicao ? `<small style="color:var(--red); display:block; font-size:12px; font-weight:700;">Motivo: ${escapeHtml(s.motivo_rejeicao)}</small>` : ''}
         </td>
         <td style="text-align:right;">
           ${s.status === 'Pendente' ? `
             <div style="display:flex; gap:6px; justify-content:flex-end;">
-              ${s.tipo_alteracao === 'foto' && (s.dados_novos?.foto_url || s.dados_novos?.avatar_url) ? `<button class="btn btn-secondary" style="padding:6px 10px; font-size:11px; min-height:30px; width:auto;" onclick="analyzeRequestedPhoto('${s.id}')" title="Visualizar e decidir a foto"><i class="fas fa-camera"></i> Analisar Foto</button>` : ''}
-              <button class="btn btn-primary" style="padding:6px 12px; font-size:11px; min-height:30px; width:auto;" onclick="aprovarAlteracao('${s.id}')" title="Aprovar e atualizar dados oficiais">
+              ${s.tipo_alteracao === 'foto' && (s.dados_novos?.foto_url || s.dados_novos?.avatar_url) ? `<button class="btn btn-secondary" style="padding:6px 10px; font-size:12px; min-height:30px; width:auto;" onclick="analyzeRequestedPhoto('${s.id}')" title="Visualizar e decidir a foto"><i class="fas fa-camera"></i> Analisar Foto</button>` : ''}
+              <button class="btn btn-primary" style="padding:6px 12px; font-size:12px; min-height:30px; width:auto;" onclick="aprovarAlteracao('${s.id}')" title="Aprovar e atualizar dados oficiais">
                 <i class="fas fa-check"></i> Aprovar Oficial
               </button>
-              <button class="btn btn-secondary" style="padding:6px 10px; font-size:11px; min-height:30px; width:auto; color:var(--red); border-color:var(--red);" onclick="abrirModalRejeicao('${s.id}')" title="Reprovar alteração">
+              <button class="btn btn-secondary" style="padding:6px 10px; font-size:12px; min-height:30px; width:auto; color:var(--red); border-color:var(--red);" onclick="abrirModalRejeicao('${s.id}')" title="Reprovar alteração">
                 <i class="fas fa-ban"></i> Reprovar
               </button>
             </div>
           ` : `
-            <span style="font-size:11px; color:var(--ink-soft); font-weight:700;">
+            <span style="font-size:12px; color:var(--ink-soft); font-weight:700;">
               <i class="fas ${s.status === 'Aprovado' ? 'fa-circle-check' : 'fa-circle-xmark'}"></i> Processado
             </span>
           `}
@@ -2326,7 +2370,7 @@ function renderDiffHTML(oldData, newData, tipoAlt) {
     if (k === "foto_url" || k === "avatar_url") {
       rowsHtml += `
         <div style="margin-bottom:6px;">
-          <strong style="font-size:10px; color:var(--ink-soft); text-transform:uppercase;">${fieldName}:</strong>
+          <strong style="font-size:12px; color:var(--ink-soft); ">${fieldName}:</strong>
           <div class="diff-box" style="margin-top:4px;">
             <div class="diff-col">
               <span class="diff-title"><i class="fas fa-image"></i> Atual Oficial</span>
@@ -2342,7 +2386,7 @@ function renderDiffHTML(oldData, newData, tipoAlt) {
     } else {
       rowsHtml += `
         <div style="margin-bottom:6px;">
-          <strong style="font-size:10px; color:var(--ink-soft); text-transform:uppercase;">${fieldName}:</strong>
+          <strong style="font-size:12px; color:var(--ink-soft); ">${fieldName}:</strong>
           <div class="diff-box" style="margin-top:2px;">
             <div class="diff-col">
               <span class="diff-title"><i class="fas fa-lock"></i> Atual Oficial</span>
@@ -2358,7 +2402,7 @@ function renderDiffHTML(oldData, newData, tipoAlt) {
     }
   });
 
-  return rowsHtml || '<div style="color:var(--ink-soft); font-size:11px;">Nenhuma alteração detectada nos campos.</div>';
+  return rowsHtml || '<div style="color:var(--ink-soft); font-size:12px;">Nenhuma alteração detectada nos campos.</div>';
 }
 
 // Confirma a linha modificada no Supabase
@@ -2779,7 +2823,7 @@ function renderAlterationFieldInputs() {
     const curMat = (currentUser && currentUser.matricula) || "Nenhuma";
 
     html = `
-      <div style="font-size:11px; margin-bottom:10px; color:var(--ink-soft);">
+      <div style="font-size:12px; margin-bottom:10px; color:var(--ink-soft);">
         <strong>Dados Oficiais Atuais:</strong> Empresa: <em>${escapeHtml(curEmp)}</em> | Setor: <em>${escapeHtml(curSet)}</em> | Matrícula: <em>${escapeHtml(curMat)}</em>
       </div>
       <div class="form-group">
@@ -2811,7 +2855,7 @@ function renderAlterationFieldInputs() {
   } else if (altType === "categoria") {
     const curCat = resolveDriverOperationalType(currentUser) || "";
     html = `
-      <div style="font-size:11px; margin-bottom:10px; color:var(--ink-soft);">
+      <div style="font-size:12px; margin-bottom:10px; color:var(--ink-soft);">
         <strong>Categoria Atual:</strong> <em>${escapeHtml(curCat)}</em>
       </div>
       <div class="form-group">
@@ -2825,7 +2869,7 @@ function renderAlterationFieldInputs() {
   } else if (altType === "veiculo") {
     const curV = currentUser ? `${currentUser.marca_veiculo || ''} ${currentUser.modelo_veiculo || ''} (${currentUser.placa_veiculo || 'Sem placa'})` : 'Nenhum';
     html = `
-      <div style="font-size:11px; margin-bottom:10px; color:var(--ink-soft);">
+      <div style="font-size:12px; margin-bottom:10px; color:var(--ink-soft);">
         <strong>Veículo Atual:</strong> <em>${escapeHtml(curV)}</em>
       </div>
       <div class="form-grid">
@@ -2853,7 +2897,7 @@ function renderAlterationFieldInputs() {
     const curTel = (currentUser && currentUser.telefone) || "Não inf.";
     const curEmail = (currentUser && currentUser.email) || "Não inf.";
     html = `
-      <div style="font-size:11px; margin-bottom:10px; color:var(--ink-soft);">
+      <div style="font-size:12px; margin-bottom:10px; color:var(--ink-soft);">
         <strong>Contatos Atuais:</strong> Telefone: <em>${escapeHtml(curTel)}</em> | E-mail: <em>${escapeHtml(curEmail)}</em>
       </div>
       <div class="form-grid">
@@ -3173,7 +3217,7 @@ function renderPassengerApprovals() {
 
   if (list.length === 0) {
     container.innerHTML =
-      '<div class="empty-state"><p><i class="fas fa-users-slash" style="font-size:24px; color:#94a3b8; margin-bottom:8px; display:block;"></i>Nenhum cadastro de passageiro encontrado com os filtros selecionados.</p></div>';
+      '<div class="empty-state"><p><i class="fas fa-users-slash" style="font-size:24px; color:var(--ink-soft); margin-bottom:8px; display:block;"></i>Nenhum cadastro de passageiro encontrado com os filtros selecionados.</p></div>';
     return;
   }
 
@@ -3224,7 +3268,7 @@ function renderPassengerApprovals() {
             ${p.solicitacao_pendente ? `<span class="alteration-badge-pending" title="Solicitação de alteração cadastral em análise"><i class="fas fa-file-pen"></i> Alteração em Análise</span>` : ''}
           </div>
           <small style="color:var(--ink-soft); display:block;">${escapeHtml(p.nome_completo || p.nome || "")}</small>
-          <small style="color:#788b90; display:block;">CPF: ${escapeHtml(p.cpf || "Não inf.")}</small>
+          <small style="color:var(--ink-soft); display:block;">CPF: ${escapeHtml(p.cpf || "Não inf.")}</small>
         </td>
         <td style="padding:14px 16px;">
           ${
@@ -3240,7 +3284,7 @@ function renderPassengerApprovals() {
         </td>
         <td style="padding:14px 16px;">
           <span class="tag-dept">${escapeHtml(p.matricula || p.turno || "Padrão")}</span>
-          ${p.endereco ? `<small style="color:#788b90; display:block; margin-top:2px;" title="${escapeHtml(p.endereco)}"><i class="fas fa-location-dot"></i> ${escapeHtml(p.endereco.slice(0, 25))}${p.endereco.length > 25 ? "..." : ""}</small>` : ""}
+          ${p.endereco ? `<small style="color:var(--ink-soft); display:block; margin-top:2px;" title="${escapeHtml(p.endereco)}"><i class="fas fa-location-dot"></i> ${escapeHtml(p.endereco.slice(0, 25))}${p.endereco.length > 25 ? "..." : ""}</small>` : ""}
         </td>
         <td style="padding:14px 16px;">
           ${
@@ -3248,39 +3292,39 @@ function renderPassengerApprovals() {
               ? `<span class="voucher-status-tag unlocked"><i class="fas fa-ticket"></i> Voucher Liberado</span>`
               : isPending
               ? `<span class="voucher-status-tag locked"><i class="fas fa-clock"></i> Em análise</span>`
-              : `<span class="voucher-status-tag locked" style="background:#fee2e2; color:#b91c1c; border-color:#fca5a5;"><i class="fas fa-ban"></i> Acesso Bloqueado</span>`
+              : `<span class="voucher-status-tag locked" style="background:var(--red-soft); color:var(--red); border-color:#fca5a5;"><i class="fas fa-ban"></i> Acesso Bloqueado</span>`
           }
         </td>
         <td style="padding:14px 16px;">
           <span class="status-badge ${isPending ? "pending" : isApproved ? "approved" : "rejected"}">
             ${escapeHtml(p.status)}
           </span>
-          <small style="color:var(--ink-soft); display:block; font-size:10px; margin-top:3px;">${dateFormatted}</small>
+          <small style="color:var(--ink-soft); display:block; font-size:12px; margin-top:3px;">${dateFormatted}</small>
         </td>
         <td style="padding:14px 16px; text-align:right; white-space:nowrap;">
-          <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; min-height:28px; margin-right:4px;" onclick="viewPassenger('${p.id}')" title="Visualizar cadastro"><i class="fas fa-eye"></i> Visualizar</button>
-          <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; min-height:28px; margin-right:4px;" onclick="editPassenger('${p.id}')" title="Editar cadastro"><i class="fas fa-pen-to-square"></i> Editar</button>
+          <button class="btn btn-secondary" style="padding:4px 8px; font-size:12px; min-height:28px; margin-right:4px;" onclick="viewPassenger('${p.id}')" title="Visualizar cadastro"><i class="fas fa-eye"></i> Visualizar</button>
+          <button class="btn btn-secondary" style="padding:4px 8px; font-size:12px; min-height:28px; margin-right:4px;" onclick="editPassenger('${p.id}')" title="Editar cadastro"><i class="fas fa-pen-to-square"></i> Editar</button>
           ${photoActionHTML(p, "passenger")}
           ${
             isPending
               ? `
-              <button class="btn btn-primary" style="padding:5px 11px; font-size:11px; margin-right:4px; width:auto; min-height:30px;" onclick="approvePassenger('${p.id}')" title="Homologar">
+              <button class="btn btn-primary" style="padding:5px 11px; font-size:12px; margin-right:4px; width:auto; min-height:30px;" onclick="approvePassenger('${p.id}')" title="Homologar">
                 <i class="fas fa-check"></i> Homologar
               </button>
-              <button class="btn btn-secondary" style="padding:5px 8px; font-size:11px; min-height:30px; margin-right:4px;" onclick="rejectPassenger('${p.id}')" title="Reprovar">
+              <button class="btn btn-secondary" style="padding:5px 8px; font-size:12px; min-height:30px; margin-right:4px;" onclick="rejectPassenger('${p.id}')" title="Reprovar">
                 <i class="fas fa-ban"></i>
               </button>
-              <button class="btn btn-secondary" style="padding:5px 8px; font-size:11px; min-height:30px;" onclick="deletePassenger('${p.id}')" title="Excluir cadastro permanentemente">
+              <button class="btn btn-secondary" style="padding:5px 8px; font-size:12px; min-height:30px;" onclick="deletePassenger('${p.id}')" title="Excluir cadastro permanentemente">
                 <i class="fas fa-trash-can" style="color:var(--red);"></i>
               </button>
             `
               : `
-              <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; min-height:28px; margin-right:4px;" onclick="deletePassenger('${p.id}')" title="Excluir cadastro permanentemente">
+              <button class="btn btn-secondary" style="padding:4px 8px; font-size:12px; min-height:28px; margin-right:4px;" onclick="deletePassenger('${p.id}')" title="Excluir cadastro permanentemente">
                 <i class="fas fa-trash-can" style="color:var(--red);"></i> Excluir
               </button>
               ${
                 !isApproved
-                  ? `<button class="btn btn-primary" style="padding:4px 8px; font-size:11px; width:auto; min-height:28px;" onclick="approvePassenger('${p.id}')">Reativar cadastro</button>`
+                  ? `<button class="btn btn-primary" style="padding:4px 8px; font-size:12px; width:auto; min-height:28px;" onclick="approvePassenger('${p.id}')">Reativar cadastro</button>`
                   : ""
               }
             `
@@ -3343,7 +3387,7 @@ function renderPassengersBase() {
           ${renderAvatarHTML(p, "passenger")}
           <div style="flex:1; min-width:0;">
             <strong style="font-size:14px; display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(p.nome_social || p.nome)}</strong>
-            <small style="font-size:11px; color:var(--ink-soft);">${escapeHtml(p.nome_completo || "")}</small>
+            <small style="font-size:12px; color:var(--ink-soft);">${escapeHtml(p.nome_completo || "")}</small>
           </div>
           <span class="status-badge approved" style="margin-left:auto;">Homologado</span>
         </div>
@@ -3369,16 +3413,16 @@ function renderPassengersBase() {
         </div>
 
         <div style="border-top:1px solid var(--line); margin-top:14px; padding-top:10px; display:flex; justify-content:space-between; align-items:center;">
-          <small style="color:#788b90; font-size:10px;">Origem: ${escapeHtml(p.origem || "App Passageiro")}</small>
+          <small style="color:var(--ink-soft); font-size:12px;">Origem: ${escapeHtml(p.origem || "App Passageiro")}</small>
           <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
-            <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="viewPassenger('${p.id}')" title="Visualizar cadastro"><i class="fas fa-eye"></i> Visualizar</button>
-            <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="editPassenger('${p.id}')" title="Editar cadastro"><i class="fas fa-pen-to-square"></i> Editar</button>
+            <button class="btn btn-secondary" style="padding:3px 8px; font-size:12px; min-height:26px;" onclick="viewPassenger('${p.id}')" title="Visualizar cadastro"><i class="fas fa-eye"></i> Visualizar</button>
+            <button class="btn btn-secondary" style="padding:3px 8px; font-size:12px; min-height:26px;" onclick="editPassenger('${p.id}')" title="Editar cadastro"><i class="fas fa-pen-to-square"></i> Editar</button>
             ${photoActionHTML(p, "passenger")}
-            <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="togglePassengerVoucher('${p.id}')" title="${p.voucher_habilitado ? 'Revogar Voucher' : 'Liberar Voucher'}"><i class="fas fa-ticket"></i> ${p.voucher_habilitado ? 'Revogar Voucher' : 'Liberar Voucher'}</button>
-            <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="rejectPassenger('${p.id}')" title="Suspender / Desativar acesso ao voucher">
-              <i class="fas fa-ban" style="color:#be7b20;"></i> Suspender
+            <button class="btn btn-secondary" style="padding:3px 8px; font-size:12px; min-height:26px;" onclick="togglePassengerVoucher('${p.id}')" title="${p.voucher_habilitado ? 'Revogar Voucher' : 'Liberar Voucher'}"><i class="fas fa-ticket"></i> ${p.voucher_habilitado ? 'Revogar Voucher' : 'Liberar Voucher'}</button>
+            <button class="btn btn-secondary" style="padding:3px 8px; font-size:12px; min-height:26px;" onclick="rejectPassenger('${p.id}')" title="Suspender / Desativar acesso ao voucher">
+              <i class="fas fa-ban" style="color:var(--amber-ink);"></i> Suspender
             </button>
-            <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="deletePassenger('${p.id}')" title="Excluir cadastro permanentemente">
+            <button class="btn btn-secondary" style="padding:3px 8px; font-size:12px; min-height:26px;" onclick="deletePassenger('${p.id}')" title="Excluir cadastro permanentemente">
               <i class="fas fa-trash-can" style="color:var(--red);"></i> Excluir
             </button>
           </div>
@@ -3961,7 +4005,7 @@ function renderApprovals() {
     let html =
     '<table class="approval-table" style="width:100%; text-align:left; border-collapse:collapse;">';
   html +=
-    '<thead><tr style="border-bottom:1px solid rgba(255,255,255,0.15); font-size:12px; color:#94a3b8;">';
+    '<thead><tr style="border-bottom:1px solid rgba(255,255,255,0.15); font-size:12px; color:var(--ink-soft);">';
   html += '<th style="padding:10px; width:50px;">Foto</th>';
   html += '<th style="padding:10px;">Como deseja ser chamado / Nome</th>';
   html += '<th style="padding:10px;">Contato</th>';
@@ -3998,7 +4042,7 @@ function renderApprovals() {
       (m.solicitacao_pendente ? '<span class="alteration-badge-pending" title="Solicitação de alteração cadastral em análise"><i class="fas fa-file-pen"></i> Alteração em Análise</span>' : '') +
       '</div><small style="color:var(--ink-soft);">' +
       escapeHtml(m.nome_completo || m.nome || "") +
-      '</small><br><small style="color:#788b90">CPF: ' +
+      '</small><br><small style="color:var(--ink-soft)">CPF: ' +
       escapeHtml(m.cpf || "—") +
       "</small></td>";
     html +=
@@ -4020,12 +4064,12 @@ function renderApprovals() {
     html +=
       '  <td style="padding:10px;">' +
       (isVehicleChange
-        ? '<span style="color:#be7b20; font-weight:bold;">Troca de Carro</span>'
+        ? '<span style="color:var(--amber-ink); font-weight:bold;">Troca de Carro</span>'
         : '<span style="color:var(--green); font-weight: bold;">Novo Cadastro</span>') +
       "</td>";
     html +=
       '  <td style="padding:10px; min-width:210px;">' +
-      '    <select onchange="changeDriverCategory(\'' + m.id + '\', this.value)" style="width:100%; background:var(--paper); border:1px solid var(--line); border-radius:6px; font-size:11px; padding:5px 6px; font-weight:bold; color:var(--ink); cursor:pointer;">' +
+      '    <select onchange="changeDriverCategory(\'' + m.id + '\', this.value)" style="width:100%; background:var(--paper); border:1px solid var(--line); border-radius:6px; font-size:12px; padding:5px 6px; font-weight:bold; color:var(--ink); cursor:pointer;">' +
       '      <option value="" disabled ' + (!resolveDriverOperationalType(m) ? 'selected' : '') + '>Selecione</option>' +
       '      <option value="particular" ' + (resolveDriverOperationalType(m) === "particular" ? 'selected' : '') + '>👤 Particular (Voucher + Particular)</option>' +
       '      <option value="empresa" ' + (isEmpresa ? 'selected' : '') + '>🏢 Empresa (Apenas Voucher)</option>' +
@@ -4045,43 +4089,43 @@ function renderApprovals() {
     html += '  <td style="padding:10px; text-align:right; white-space:nowrap;">';
 
     html += photoActionHTML(m, "driver");
-    html += '    <button class="btn btn-secondary" data-driver-docs="' + m.id + '" style="padding:5px 8px; font-size:11px; min-height:30px; margin-right:4px;" onclick="openDriverDocuments(\'' + m.id + '\')"><i class="fas fa-file-lines"></i> Documentos</button>';
-    html += '    <button class="btn btn-secondary" style="padding:5px 8px; font-size:11px; min-height:30px; margin-right:4px;" onclick="viewDriver(\'' + m.id + '\')" title="Visualizar cadastro"><i class="fas fa-eye"></i> Visualizar</button>';
+    html += '    <button class="btn btn-secondary" data-driver-docs="' + m.id + '" style="padding:5px 8px; font-size:12px; min-height:30px; margin-right:4px;" onclick="openDriverDocuments(\'' + m.id + '\')"><i class="fas fa-file-lines"></i> Documentos</button>';
+    html += '    <button class="btn btn-secondary" style="padding:5px 8px; font-size:12px; min-height:30px; margin-right:4px;" onclick="viewDriver(\'' + m.id + '\')" title="Visualizar cadastro"><i class="fas fa-eye"></i> Visualizar</button>';
     html +=
-      '    <button class="btn btn-secondary" style="padding:5px 8px; font-size:11px; min-height:30px; margin-right:4px;" onclick="openEditDriverModal(\'' +
+      '    <button class="btn btn-secondary" style="padding:5px 8px; font-size:12px; min-height:30px; margin-right:4px;" onclick="openEditDriverModal(\'' +
       m.id +
       '\')" title="Editar dados do motorista"><i class="fas fa-pen-to-square"></i></button>';
 
     if (isPending) {
       html +=
-        '    <button class="btn btn-primary" style="padding:5px 11px; font-size:11px; margin-right:4px; width:auto; min-height:30px;" onclick="approveDriver(\'' +
+        '    <button class="btn btn-primary" style="padding:5px 11px; font-size:12px; margin-right:4px; width:auto; min-height:30px;" onclick="approveDriver(\'' +
         m.id +
         '\')"><i class="fas fa-check"></i> Aprovar</button>';
       html +=
-        '    <button class="btn btn-secondary" style="padding:5px 8px; font-size:11px; min-height:30px; margin-right:4px;" onclick="rejectDriver(\'' +
+        '    <button class="btn btn-secondary" style="padding:5px 8px; font-size:12px; min-height:30px; margin-right:4px;" onclick="rejectDriver(\'' +
         m.id +
-        '\')" title="Reprovar / Desativar"><i class="fas fa-ban" style="color:#be7b20;"></i> Desativar</button>';
+        '\')" title="Reprovar / Desativar"><i class="fas fa-ban" style="color:var(--amber-ink);"></i> Desativar</button>';
       html +=
-        '    <button class="btn btn-secondary" style="padding:5px 8px; font-size:11px; min-height:30px;" onclick="deleteDriver(\'' +
+        '    <button class="btn btn-secondary" style="padding:5px 8px; font-size:12px; min-height:30px;" onclick="deleteDriver(\'' +
         m.id +
         '\')" title="Excluir cadastro permanentemente"><i class="fas fa-trash-can" style="color:var(--red);"></i> Excluir</button>';
     } else if (isApproved) {
       html +=
-        '    <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; min-height:28px; margin-right:4px;" onclick="rejectDriver(\'' +
+        '    <button class="btn btn-secondary" style="padding:4px 8px; font-size:12px; min-height:28px; margin-right:4px;" onclick="rejectDriver(\'' +
         m.id +
-        '\')" title="Suspender / Desativar motorista"><i class="fas fa-ban" style="color:#be7b20;"></i> Desativar</button>';
+        '\')" title="Suspender / Desativar motorista"><i class="fas fa-ban" style="color:var(--amber-ink);"></i> Desativar</button>';
       html +=
-        '    <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; min-height:28px;" onclick="deleteDriver(\'' +
+        '    <button class="btn btn-secondary" style="padding:4px 8px; font-size:12px; min-height:28px;" onclick="deleteDriver(\'' +
         m.id +
         '\')" title="Excluir motorista permanentemente"><i class="fas fa-trash-can" style="color:var(--red);"></i> Excluir</button>';
     } else {
       // Reprovado / Desativado
       html +=
-        '    <button class="btn btn-primary" style="padding:4px 8px; font-size:11px; width:auto; min-height:28px; margin-right:4px;" onclick="approveDriver(\'' +
+        '    <button class="btn btn-primary" style="padding:4px 8px; font-size:12px; width:auto; min-height:28px; margin-right:4px;" onclick="approveDriver(\'' +
         m.id +
         '\')" title="Reativar e aprovar motorista"><i class="fas fa-rotate-left"></i> Reativar</button>';
       html +=
-        '    <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; min-height:28px;" onclick="deleteDriver(\'' +
+        '    <button class="btn btn-secondary" style="padding:4px 8px; font-size:12px; min-height:28px;" onclick="deleteDriver(\'' +
         m.id +
         '\')" title="Excluir motorista permanentemente"><i class="fas fa-trash-can" style="color:var(--red);"></i> Excluir</button>';
     }
@@ -4118,7 +4162,7 @@ function renderDrivers() {
           ${renderAvatarHTML(m, "driver")}
           <div style="flex:1; min-width:0;">
             <strong style="font-size:14px; display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(m.nome_social || m.nome)}</strong>
-            <small style="font-size:11px; color:var(--ink-soft);">${escapeHtml(m.nome_completo || "")}</small>
+            <small style="font-size:12px; color:var(--ink-soft);">${escapeHtml(m.nome_completo || "")}</small>
           </div>
           <span class="${isEmpresa ? 'tag-category-empresa' : 'tag-category-particular'}">
             <i class="fas ${isEmpresa ? 'fa-building' : 'fa-user'}"></i> ${resolveDriverOperationalType(m) ? (isEmpresa ? 'Frota Empresa' : 'Particular') : 'Modalidade pendente'}
@@ -4142,8 +4186,8 @@ function renderDrivers() {
         <!-- Seletor de Categoria do Motorista e Regra de Despacho -->
         <div style="margin-top:10px; padding:10px; background:var(--paper); border-radius:8px; border:1px solid var(--line);">
           <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px;">
-            <span style="font-size:11px; font-weight:bold; color:var(--ink-soft);"><i class="fas fa-tags" style="color:var(--amber);"></i> Categoria:</span>
-            <select onchange="changeDriverCategory('${m.id}', this.value)" style="background:var(--white); border:1px solid var(--line); border-radius:6px; font-size:11px; padding:4px 6px; font-weight:bold; color:var(--ink); cursor:pointer;">
+            <span style="font-size:12px; font-weight:bold; color:var(--ink-soft);"><i class="fas fa-tags" style="color:var(--amber);"></i> Categoria:</span>
+            <select onchange="changeDriverCategory('${m.id}', this.value)" style="background:var(--white); border:1px solid var(--line); border-radius:6px; font-size:12px; padding:4px 6px; font-weight:bold; color:var(--ink); cursor:pointer;">
               <option value="" disabled ${!resolveDriverOperationalType(m) ? "selected" : ""}>Selecione</option>
               <option value="particular" ${resolveDriverOperationalType(m) === "particular" ? 'selected' : ''}>👤 Motorista Particular</option>
               <option value="empresa" ${isEmpresa ? 'selected' : ''}>🏢 Frota Empresa / Convênio</option>
@@ -4157,18 +4201,18 @@ function renderDrivers() {
         </div>
 
         <div style="border-top:1px solid var(--line); margin-top:14px; padding-top:10px; display:flex; justify-content:space-between; align-items:center;">
-          <small style="color:#788b90; font-size:10px;">Status: <strong style="color:var(--green);">Ativo</strong></small>
+          <small style="color:var(--ink-soft); font-size:12px;">Status: <strong style="color:var(--green);">Ativo</strong></small>
           <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
             ${photoActionHTML(m, "driver")}
-            <button class="btn btn-secondary" data-driver-docs="${m.id}" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="openDriverDocuments('${m.id}')"><i class="fas fa-file-lines"></i> Documentos</button>
-            <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="viewDriver('${m.id}')" title="Visualizar cadastro"><i class="fas fa-eye"></i> Visualizar</button>
-            <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="openEditDriverModal('${m.id}')" title="Editar motorista">
+            <button class="btn btn-secondary" data-driver-docs="${m.id}" style="padding:3px 8px; font-size:12px; min-height:26px;" onclick="openDriverDocuments('${m.id}')"><i class="fas fa-file-lines"></i> Documentos</button>
+            <button class="btn btn-secondary" style="padding:3px 8px; font-size:12px; min-height:26px;" onclick="viewDriver('${m.id}')" title="Visualizar cadastro"><i class="fas fa-eye"></i> Visualizar</button>
+            <button class="btn btn-secondary" style="padding:3px 8px; font-size:12px; min-height:26px;" onclick="openEditDriverModal('${m.id}')" title="Editar motorista">
               <i class="fas fa-pen-to-square"></i> Editar
             </button>
-            <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="rejectDriver('${m.id}')" title="Suspender / Desativar motorista">
-              <i class="fas fa-ban" style="color:#be7b20;"></i> Desativar
+            <button class="btn btn-secondary" style="padding:3px 8px; font-size:12px; min-height:26px;" onclick="rejectDriver('${m.id}')" title="Suspender / Desativar motorista">
+              <i class="fas fa-ban" style="color:var(--amber-ink);"></i> Desativar
             </button>
-            <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; min-height:26px;" onclick="deleteDriver('${m.id}')" title="Excluir motorista permanentemente">
+            <button class="btn btn-secondary" style="padding:3px 8px; font-size:12px; min-height:26px;" onclick="deleteDriver('${m.id}')" title="Excluir motorista permanentemente">
               <i class="fas fa-trash-can" style="color:var(--red);"></i> Excluir
             </button>
           </div>
@@ -4700,7 +4744,7 @@ function renderEmpresas() {
   let html =
     '<table class="approval-table" style="width:100%; text-align:left; border-collapse:collapse;">';
   html +=
-    '<thead><tr style="border-bottom:1px solid rgba(255,255,255,0.15); font-size:12px; color:#94a3b8;">';
+    '<thead><tr style="border-bottom:1px solid rgba(255,255,255,0.15); font-size:12px; color:var(--ink-soft);">';
   html += '<th style="padding:10px;">Empresa / Razão Social</th>';
   html += '<th style="padding:10px;">CNPJ</th>';
   html += '<th style="padding:10px;">Contato & Telefone</th>';
@@ -4727,12 +4771,12 @@ function renderEmpresas() {
     html += '  <td style="padding:10px;"><span style="background:var(--paper); padding: 2px 6px; border-radius: 4px; font-weight: bold; border:1px solid var(--line); font-family:monospace;">' + escapeHtml(comp.cnpj || "—") + '</span></td>';
     html += '  <td style="padding:10px;">' + escapeHtml(comp.contact_person || "—") + '<br><small style="color:var(--green); font-weight:600;"><i class="fas fa-phone"></i> ' + escapeHtml(comp.phone || "—") + '</small></td>';
     html += '  <td style="padding:10px;"><small style="color:var(--ink-soft);">' + escapeHtml(comp.email || "—") + '</small></td>';
-    html += '  <td style="padding:10px;"><span style="text-transform:capitalize; font-size:11px; font-weight:bold; color:var(--ink);">' + (comp.billing_cycle === 'quinzenal' ? '🗓️ Quinzenal' : comp.billing_cycle === 'semanal' ? '🗓️ Semanal' : '🗓️ Mensal') + '</span></td>';
+    html += '  <td style="padding:10px;"><span style="text-transform:capitalize; font-size:12px; font-weight:bold; color:var(--ink);">' + (comp.billing_cycle === 'quinzenal' ? '🗓️ Quinzenal' : comp.billing_cycle === 'semanal' ? '🗓️ Semanal' : '🗓️ Mensal') + '</span></td>';
     html += '  <td style="padding:10px;"><span class="status-badge ' + (isActive ? 'approved' : 'rejected') + '">' + (isActive ? 'Ativo' : 'Inativo') + '</span></td>';
     html += '  <td style="padding:10px; text-align:right; white-space:nowrap;">';
-    html += '    <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; min-height:28px; margin-right:4px;" onclick="editCompany(\'' + comp.id + '\')" title="Editar empresa"><i class="fas fa-pen"></i> Editar</button>';
-    html += '    <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; min-height:28px; margin-right:4px;" onclick="toggleCompanyStatus(\'' + comp.id + '\')" title="' + (isActive ? 'Desativar' : 'Ativar') + '">' + (isActive ? '<i class="fas fa-ban" style="color:#be7b20;"></i>' : '<i class="fas fa-check" style="color:var(--green);"></i>') + '</button>';
-    html += '    <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; min-height:28px;" onclick="deleteCompany(\'' + comp.id + '\')" title="Excluir empresa"><i class="fas fa-trash-can" style="color:var(--red);"></i></button>';
+    html += '    <button class="btn btn-secondary" style="padding:4px 8px; font-size:12px; min-height:28px; margin-right:4px;" onclick="editCompany(\'' + comp.id + '\')" title="Editar empresa"><i class="fas fa-pen"></i> Editar</button>';
+    html += '    <button class="btn btn-secondary" style="padding:4px 8px; font-size:12px; min-height:28px; margin-right:4px;" onclick="toggleCompanyStatus(\'' + comp.id + '\')" title="' + (isActive ? 'Desativar' : 'Ativar') + '">' + (isActive ? '<i class="fas fa-ban" style="color:var(--amber-ink);"></i>' : '<i class="fas fa-check" style="color:var(--green);"></i>') + '</button>';
+    html += '    <button class="btn btn-secondary" style="padding:4px 8px; font-size:12px; min-height:28px;" onclick="deleteCompany(\'' + comp.id + '\')" title="Excluir empresa"><i class="fas fa-trash-can" style="color:var(--red);"></i></button>';
     html += '  </td>';
     html += '</tr>';
   }
@@ -5512,86 +5556,86 @@ function openRideDetailsModal(rideId) {
 
   bodyElem.innerHTML = `
     <!-- Card Passageiro & Empresa -->
-    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px 16px; margin-bottom:12px;">
-      <div style="font-size:10px; font-weight:800; text-transform:uppercase; color:#64748b; margin-bottom:6px; letter-spacing:0.04em;">
+    <div style="background:var(--paper); border:1px solid var(--line); border-radius:10px; padding:12px 16px; margin-bottom:12px;">
+      <div style="font-size:12px; font-weight:800; color:var(--ink-soft); margin-bottom:6px; letter-spacing:0.04em;">
         <i class="fas fa-user" style="color:var(--green); margin-right:4px;"></i> Dados do Passageiro & Empresa
       </div>
       <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:8px;">
         <div>
-          <div style="font-size:11px; color:#64748b;">Nome Completo:</div>
-          <strong style="font-size:13px; color:#0f172a;">${escapeHtml(ride.passenger_name)}</strong>
+          <div style="font-size:12px; color:var(--ink-soft);">Nome Completo:</div>
+          <strong style="font-size:13px; color:var(--ink);">${escapeHtml(ride.passenger_name)}</strong>
         </div>
         <div>
-          <div style="font-size:11px; color:#64748b;">Empresa Cliente / Convênio:</div>
-          <span class="tag-company" style="font-size:11.5px;">${escapeHtml(ride.company)}</span>
+          <div style="font-size:12px; color:var(--ink-soft);">Empresa Cliente / Convênio:</div>
+          <span class="tag-company" style="font-size:12px;">${escapeHtml(ride.company)}</span>
         </div>
         ${ride.passenger_sector ? `
           <div>
-            <div style="font-size:11px; color:#64748b;">Setor / Turno:</div>
-            <strong style="font-size:12px; color:#0f172a;">${escapeHtml(ride.passenger_sector)}</strong>
+            <div style="font-size:12px; color:var(--ink-soft);">Setor / Turno:</div>
+            <strong style="font-size:12px; color:var(--ink);">${escapeHtml(ride.passenger_sector)}</strong>
           </div>
         ` : ""}
         ${waPassUrl ? `
           <div>
-            <div style="font-size:11px; color:#64748b;">Contato / WhatsApp:</div>
+            <div style="font-size:12px; color:var(--ink-soft);">Contato / WhatsApp:</div>
             <a href="${waPassUrl}" target="_blank" rel="noopener noreferrer" style="font-size:12px; font-weight:bold; color:var(--green); text-decoration:none;">
               <i class="fab fa-whatsapp"></i> ${escapeHtml(ride.passenger_phone)}
             </a>
           </div>
-        ` : (ride.passenger_phone ? `<div><div style="font-size:11px; color:#64748b;">Contato (incompleto):</div><span style="font-size:12px; color:#64748b;">${escapeHtml(ride.passenger_phone)}</span></div>` : "")}
+        ` : (ride.passenger_phone ? `<div><div style="font-size:12px; color:var(--ink-soft);">Contato (incompleto):</div><span style="font-size:12px; color:var(--ink-soft);">${escapeHtml(ride.passenger_phone)}</span></div>` : "")}
       </div>
     </div>
 
     <!-- Card Motorista & Veículo -->
-    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px 16px; margin-bottom:12px;">
-      <div style="font-size:10px; font-weight:800; text-transform:uppercase; color:#64748b; margin-bottom:6px; letter-spacing:0.04em;">
+    <div style="background:var(--paper); border:1px solid var(--line); border-radius:10px; padding:12px 16px; margin-bottom:12px;">
+      <div style="font-size:12px; font-weight:800; color:var(--ink-soft); margin-bottom:6px; letter-spacing:0.04em;">
         <i class="fas fa-car" style="color:var(--amber); margin-right:4px;"></i> Motorista & Veículo Designado
       </div>
       <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:8px;">
         <div>
-          <div style="font-size:11px; color:#64748b;">Motorista:</div>
-          <strong style="font-size:13px; color:#0f172a;">${escapeHtml(ride.driver_name)}</strong>
+          <div style="font-size:12px; color:var(--ink-soft);">Motorista:</div>
+          <strong style="font-size:13px; color:var(--ink);">${escapeHtml(ride.driver_name)}</strong>
         </div>
         <div>
-          <div style="font-size:11px; color:#64748b;">Veículo & Placa:</div>
-          <strong style="font-size:12px; color:#0f172a;">${escapeHtml(ride.driver_vehicle)}</strong>
+          <div style="font-size:12px; color:var(--ink-soft);">Veículo & Placa:</div>
+          <strong style="font-size:12px; color:var(--ink);">${escapeHtml(ride.driver_vehicle)}</strong>
         </div>
         ${waDriverUrl ? `
           <div>
-            <div style="font-size:11px; color:#64748b;">WhatsApp Motorista:</div>
+            <div style="font-size:12px; color:var(--ink-soft);">WhatsApp Motorista:</div>
             <a href="${waDriverUrl}" target="_blank" rel="noopener noreferrer" style="font-size:12px; font-weight:bold; color:var(--green); text-decoration:none;">
               <i class="fab fa-whatsapp"></i> ${escapeHtml(ride.driver_phone)}
             </a>
           </div>
-        ` : (ride.driver_phone ? `<div><div style="font-size:11px; color:#64748b;">Contato (incompleto):</div><span style="font-size:12px; color:#64748b;">${escapeHtml(ride.driver_phone)}</span></div>` : "")}
+        ` : (ride.driver_phone ? `<div><div style="font-size:12px; color:var(--ink-soft);">Contato (incompleto):</div><span style="font-size:12px; color:var(--ink-soft);">${escapeHtml(ride.driver_phone)}</span></div>` : "")}
       </div>
     </div>
 
     <!-- Card Trajeto Completo -->
-    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px 16px; margin-bottom:12px;">
-      <div style="font-size:10px; font-weight:800; text-transform:uppercase; color:#64748b; margin-bottom:8px; letter-spacing:0.04em;">
-        <i class="fas fa-route" style="color:#0284c7; margin-right:4px;"></i> Trajeto Completo da Corrida
+    <div style="background:var(--paper); border:1px solid var(--line); border-radius:10px; padding:12px 16px; margin-bottom:12px;">
+      <div style="font-size:12px; font-weight:800; color:var(--ink-soft); margin-bottom:8px; letter-spacing:0.04em;">
+        <i class="fas fa-route" style="color:var(--blue); margin-right:4px;"></i> Trajeto Completo da Corrida
       </div>
       <div style="display:flex; flex-direction:column; gap:10px;">
         <div style="display:flex; align-items:flex-start; gap:8px;">
           <div style="color:var(--green); font-size:14px; margin-top:2px;"><i class="fas fa-circle-dot"></i></div>
           <div style="flex:1;">
-            <div style="font-size:10.5px; font-weight:bold; color:var(--green); text-transform:uppercase;">Origem (Local de Embarque)</div>
-            <div style="font-size:12.5px; font-weight:600; color:#0f172a; margin-top:1px;">${escapeHtml(ride.pickup_address)}</div>
-            <a href="${mapsPickupUrl}" target="_blank" style="display:inline-block; margin-top:3px; font-size:11px; color:#0284c7; text-decoration:none;">
+            <div style="font-size:12px; font-weight:bold; color:var(--green); ">Origem (Local de Embarque)</div>
+            <div style="font-size:12.5px; font-weight:600; color:var(--ink); margin-top:1px;">${escapeHtml(ride.pickup_address)}</div>
+            <a href="${mapsPickupUrl}" target="_blank" style="display:inline-block; margin-top:3px; font-size:12px; color:var(--blue); text-decoration:none;">
               <i class="fas fa-arrow-up-right-from-square"></i> Ver no Google Maps
             </a>
           </div>
         </div>
 
-        <div style="border-left: 2px dashed #cbd5e1; margin-left: 6px; height: 12px;"></div>
+        <div style="border-left: 2px dashed var(--line); margin-left: 6px; height: 12px;"></div>
 
         <div style="display:flex; align-items:flex-start; gap:8px;">
           <div style="color:var(--amber); font-size:14px; margin-top:2px;"><i class="fas fa-location-dot"></i></div>
           <div style="flex:1;">
-            <div style="font-size:10.5px; font-weight:bold; color:var(--amber); text-transform:uppercase;">Destino (Local de Desembarque)</div>
-            <div style="font-size:12.5px; font-weight:600; color:#0f172a; margin-top:1px;">${escapeHtml(ride.dropoff_address)}</div>
-            <a href="${mapsDropoffUrl}" target="_blank" style="display:inline-block; margin-top:3px; font-size:11px; color:#0284c7; text-decoration:none;">
+            <div style="font-size:12px; font-weight:bold; color:var(--amber); ">Destino (Local de Desembarque)</div>
+            <div style="font-size:12.5px; font-weight:600; color:var(--ink); margin-top:1px;">${escapeHtml(ride.dropoff_address)}</div>
+            <a href="${mapsDropoffUrl}" target="_blank" style="display:inline-block; margin-top:3px; font-size:12px; color:var(--blue); text-decoration:none;">
               <i class="fas fa-arrow-up-right-from-square"></i> Ver no Google Maps
             </a>
           </div>
@@ -5601,21 +5645,21 @@ function openRideDetailsModal(rideId) {
 
     <!-- Card Métricas Financeiras & Operacionais -->
     <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; margin-bottom:12px;">
-      <div style="background:#f8fafc; border:1px solid #cbd5e1; padding:10px; border-radius:8px; text-align:center;">
-        <div style="font-size:10px; color:#64748b; font-weight:bold; text-transform:uppercase;">Distância</div>
-        <div style="font-size:15px; font-weight:900; color:#0f172a; font-family:'DM Mono', monospace;">
+      <div style="background:var(--paper); border:1px solid var(--line); padding:10px; border-radius:8px; text-align:center;">
+        <div style="font-size:12px; color:var(--ink-soft); font-weight:bold; ">Distância</div>
+        <div style="font-size:15px; font-weight:900; color:var(--ink); ">
           ${ride.distance_km ? `${ride.distance_km.toFixed(1)} km` : "-"}
         </div>
       </div>
-      <div style="background:#f8fafc; border:1px solid #cbd5e1; padding:10px; border-radius:8px; text-align:center;">
-        <div style="font-size:10px; color:#64748b; font-weight:bold; text-transform:uppercase;">Forma Pagamento</div>
-        <div style="font-size:12px; font-weight:700; color:#0f172a; margin-top:2px;">
+      <div style="background:var(--paper); border:1px solid var(--line); padding:10px; border-radius:8px; text-align:center;">
+        <div style="font-size:12px; color:var(--ink-soft); font-weight:bold; ">Forma Pagamento</div>
+        <div style="font-size:12px; font-weight:700; color:var(--ink); margin-top:2px;">
           ${escapeHtml(ride.payment_method)}
         </div>
       </div>
       <div style="background:#0f172a; border:1px solid #0f172a; padding:10px; border-radius:8px; text-align:center; color:#fff;">
-        <div style="font-size:10px; color:#94a3b8; font-weight:bold; text-transform:uppercase;">Valor Total</div>
-        <div style="font-size:15px; font-weight:900; color:#38bdf8; font-family:'DM Mono', monospace;">
+        <div style="font-size:12px; color:var(--ink-soft); font-weight:bold; ">Valor Total</div>
+        <div style="font-size:15px; font-weight:900; color:#38bdf8; ">
           R$ ${ride.fare_amount.toFixed(2).replace(".", ",")}
         </div>
       </div>
@@ -5623,23 +5667,23 @@ function openRideDetailsModal(rideId) {
 
     <!-- Regra de Categoria do Motorista para esta corrida -->
     ${isVoucherPayment(ride.payment_method) ? `
-      <div style="background:#f0f9ff; border:1px solid #bae6fd; border-radius:8px; padding:10px 14px; margin-bottom:12px; font-size:12px; color:#0369a1;">
-        <i class="fas fa-circle-check" style="color:#0284c7; margin-right:4px;"></i> <strong>Regra de Categoria (Voucher):</strong> Esta corrida é faturada em voucher corporativo. Elegível tanto para motoristas de <strong>Frota Empresa</strong> quanto <strong>Motoristas Particulares</strong>.
+      <div style="background:var(--blue-soft); border:1px solid var(--line); border-radius:8px; padding:10px 14px; margin-bottom:12px; font-size:12px; color:var(--blue);">
+        <i class="fas fa-circle-check" style="color:var(--blue); margin-right:4px;"></i> <strong>Regra de Categoria (Voucher):</strong> Esta corrida é faturada em voucher corporativo. Elegível tanto para motoristas de <strong>Frota Empresa</strong> quanto <strong>Motoristas Particulares</strong>.
       </div>
     ` : `
-      <div style="background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:10px 14px; margin-bottom:12px; font-size:12px; color:#92400e;">
-        <i class="fas fa-circle-info" style="color:#d97706; margin-right:4px;"></i> <strong>Regra de Categoria (Particular):</strong> Corrida particular direta. Apenas motoristas da categoria <strong>Particular</strong> são elegíveis para receber este tipo de corrida.
+      <div style="background:var(--amber-soft); border:1px solid var(--line); border-radius:8px; padding:10px 14px; margin-bottom:12px; font-size:12px; color:var(--amber-ink);">
+        <i class="fas fa-circle-info" style="color:var(--amber-ink); margin-right:4px;"></i> <strong>Regra de Categoria (Particular):</strong> Corrida particular direta. Apenas motoristas da categoria <strong>Particular</strong> são elegíveis para receber este tipo de corrida.
       </div>
     `}
 
     ${ride.cancellation_reason ? `
-      <div style="background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:10px 14px; margin-bottom:8px; font-size:12px; color:#991b1b;">
+      <div style="background:var(--red-soft); border:1px solid var(--line); border-radius:8px; padding:10px 14px; margin-bottom:8px; font-size:12px; color:var(--red);">
         <strong><i class="fas fa-triangle-exclamation"></i> Motivo do Cancelamento:</strong> ${escapeHtml(ride.cancellation_reason)}
       </div>
     ` : ""}
 
     ${ride.notes ? `
-      <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 14px; font-size:12px; color:#475569;">
+      <div style="background:var(--paper); border:1px solid var(--line); border-radius:8px; padding:10px 14px; font-size:12px; color:var(--ink-soft);">
         <strong><i class="fas fa-note-sticky"></i> Observações da Viagem:</strong> ${escapeHtml(ride.notes)}
       </div>
     ` : ""}
@@ -5822,21 +5866,21 @@ function renderReportsView() {
       pMap.forEach((item) => {
         const isSelected = currentReportPassenger === item.id;
         sumHtml += `
-          <tr style="${isSelected ? "background: #f0fdf4;" : ""}">
+          <tr style="${isSelected ? "background: var(--green-soft);" : ""}">
             <td>
               <strong style="font-size:12px;">${escapeHtml(item.name)}</strong>
-              ${isSelected ? '<span class="status-badge approved" style="margin-left:6px; font-size:8px;">SELECIONADO</span>' : ""}
+              ${isSelected ? '<span class="status-badge approved" style="margin-left:6px; font-size:12px;">SELECIONADO</span>' : ""}
             </td>
             <td><span class="tag-company">${escapeHtml(item.company)}</span></td>
-            <td style="text-align:center; font-family:'DM Mono', monospace; font-weight:700;">${item.completedCount} <small style="color:var(--ink-soft); font-weight:normal;">(${item.ridesTotal} tot)</small></td>
-            <td style="text-align:center; font-family:'DM Mono', monospace;">${item.totalKm.toFixed(1)} km</td>
-            <td style="text-align:right; font-family:'DM Mono', monospace; font-weight:800; color:var(--green);">
+            <td style="text-align:center; font-weight:700;">${item.completedCount} <small style="color:var(--ink-soft); font-weight:normal;">(${item.ridesTotal} tot)</small></td>
+            <td style="text-align:center; ">${item.totalKm.toFixed(1)} km</td>
+            <td style="text-align:right; font-weight:800; color:var(--green);">
               R$ ${item.totalFare.toFixed(2).replace(".", ",")}
             </td>
             <td style="text-align:center;">
               ${isSelected 
-                ? `<button type="button" class="btn btn-secondary" onclick="filterBySinglePassenger('ALL')" style="min-height:28px; padding:0 8px; font-size:10px;">Ver Todos</button>`
-                : `<button type="button" class="btn btn-secondary" onclick="filterBySinglePassenger('${escapeHtml(item.id)}')" style="min-height:28px; padding:0 8px; font-size:10px;"><i class="fas fa-filter"></i> Filtrar</button>`
+                ? `<button type="button" class="btn btn-secondary" onclick="filterBySinglePassenger('ALL')" style="min-height:28px; padding:0 8px; font-size:12px;">Ver Todos</button>`
+                : `<button type="button" class="btn btn-secondary" onclick="filterBySinglePassenger('${escapeHtml(item.id)}')" style="min-height:28px; padding:0 8px; font-size:12px;"><i class="fas fa-filter"></i> Filtrar</button>`
               }
             </td>
           </tr>
@@ -5874,23 +5918,23 @@ function renderReportsView() {
 
     html += `
       <tr>
-        <td style="text-align:center; font-family:'DM Mono', monospace; font-weight:bold; color:var(--ink-soft);">${idx + 1}</td>
+        <td style="text-align:center; font-weight:bold; color:var(--ink-soft);">${idx + 1}</td>
         
         <!-- Cód. & Data -->
         <td>
-          <div style="font-family:'DM Mono', monospace; font-weight:700; color:var(--ink); font-size:11.5px;">${r.code}</div>
-          <small style="color:var(--ink-soft); font-size:10px;">${dateStr}</small>
+          <div style="font-weight:700; color:var(--ink); font-size:12px;">${r.code}</div>
+          <small style="color:var(--ink-soft); font-size:12px;">${dateStr}</small>
         </td>
 
         <!-- Passageiro & Empresa -->
         <td>
           <strong style="font-size:12px; display:block;">${escapeHtml(r.passenger_name)}</strong>
-          <span class="tag-company" style="font-size:10px; margin-top:2px;">${escapeHtml(r.company)}</span>
-          ${r.passenger_phone ? `<div style="font-size:10px; color:var(--ink-soft); margin-top:2px;"><i class="fas fa-phone"></i> ${escapeHtml(r.passenger_phone)}</div>` : ""}
+          <span class="tag-company" style="font-size:12px; margin-top:2px;">${escapeHtml(r.company)}</span>
+          ${r.passenger_phone ? `<div style="font-size:12px; color:var(--ink-soft); margin-top:2px;"><i class="fas fa-phone"></i> ${escapeHtml(r.passenger_phone)}</div>` : ""}
         </td>
 
         <!-- Origem (Embarque) -->
-        <td style="font-size:11.5px; max-width:220px;" title="${escapeHtml(r.pickup_address)}">
+        <td style="font-size:12px; max-width:220px;" title="${escapeHtml(r.pickup_address)}">
           <div style="display:flex; align-items:flex-start; gap:4px;">
             <span style="color:var(--green); font-size:12px; margin-top:1px;"><i class="fas fa-circle-dot"></i></span>
             <span style="overflow:hidden; text-overflow:ellipsis; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;">
@@ -5900,7 +5944,7 @@ function renderReportsView() {
         </td>
 
         <!-- Destino (Desembarque) -->
-        <td style="font-size:11.5px; max-width:220px;" title="${escapeHtml(r.dropoff_address)}">
+        <td style="font-size:12px; max-width:220px;" title="${escapeHtml(r.dropoff_address)}">
           <div style="display:flex; align-items:flex-start; gap:4px;">
             <span style="color:var(--amber); font-size:12px; margin-top:1px;"><i class="fas fa-location-dot"></i></span>
             <span style="overflow:hidden; text-overflow:ellipsis; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;">
@@ -5911,19 +5955,19 @@ function renderReportsView() {
 
         <!-- Motorista & Veículo -->
         <td>
-          <strong style="font-size:11.5px; display:block;">${escapeHtml(r.driver_name)}</strong>
-          <small style="color:var(--ink-soft); font-size:10px; display:block;">${escapeHtml(r.driver_vehicle)}</small>
+          <strong style="font-size:12px; display:block;">${escapeHtml(r.driver_name)}</strong>
+          <small style="color:var(--ink-soft); font-size:12px; display:block;">${escapeHtml(r.driver_vehicle)}</small>
         </td>
 
         <!-- Km / Duração -->
         <td style="text-align:center;">
-          <div style="font-family:'DM Mono', monospace; font-size:11px; font-weight:700;">${r.distance_km ? `${r.distance_km.toFixed(1)} km` : "-"}</div>
-          ${r.duration_min ? `<small style="font-size:10px; color:var(--ink-soft);">${r.duration_min} min</small>` : ""}
+          <div style="font-size:12px; font-weight:700;">${r.distance_km ? `${r.distance_km.toFixed(1)} km` : "-"}</div>
+          ${r.duration_min ? `<small style="font-size:12px; color:var(--ink-soft);">${r.duration_min} min</small>` : ""}
         </td>
 
         <!-- Pagamento -->
-        <td style="text-align:center; font-size:10.5px; color:#475569;">
-          <span style="background:#f1f5f9; padding:3px 6px; border-radius:4px; font-weight:600;">
+        <td style="text-align:center; font-size:12px; color:var(--ink-soft);">
+          <span style="background:var(--paper); padding:3px 6px; border-radius:4px; font-weight:600;">
             ${escapeHtml(r.payment_method)}
           </span>
                   <small style="display:block; margin-top:4px;">${escapeHtml(r.financial_status || "SEM LIQUIDAÇÃO")}${r.financial_commission == null ? "" : " · Comissão R$ " + r.financial_commission.toFixed(2).replace(".", ",")}</small>
@@ -5935,13 +5979,13 @@ function renderReportsView() {
         </td>
 
         <!-- Valor -->
-        <td style="text-align:right; font-family:'DM Mono', monospace; font-weight:800; font-size:12.5px; color:var(--ink);">
+        <td style="text-align:right; font-weight:800; font-size:12.5px; color:var(--ink);">
           R$ ${r.fare_amount.toFixed(2).replace(".", ",")}
         </td>
 
         <!-- Ação / Ver Ficha -->
         <td style="text-align:center;">
-          <button type="button" class="btn btn-secondary" onclick="openRideDetailsModal('${escapeHtml(r.id)}')" style="min-height:28px; padding:0 8px; font-size:11px;" title="Ver ficha completa da corrida">
+          <button type="button" class="btn btn-secondary" onclick="openRideDetailsModal('${escapeHtml(r.id)}')" style="min-height:28px; padding:0 8px; font-size:12px;" title="Ver ficha completa da corrida">
             <i class="fas fa-eye"></i> Ver
           </button>
         </td>
@@ -6719,19 +6763,19 @@ function renderDispatchBoard() {
       if (isPending) {
         statusBadgeHtml = `<span class="status-badge pending"><i class="fas fa-hourglass-half"></i> AGUARDANDO MOTORISTA</span>`;
       } else if (isSearching && r.dispatch_status === "EXPIRED") {
-        statusBadgeHtml = `<span class="status-badge" style="background:#fee2e2; color:#991b1b; border:1px solid #fecaca;"><i class="fas fa-clock-rotate-left"></i> SEM RESPOSTA: REDESPACHAR</span>`;
+        statusBadgeHtml = `<span class="status-badge" style="background:var(--red-soft); color:var(--red); border:1px solid var(--line);"><i class="fas fa-clock-rotate-left"></i> SEM RESPOSTA: REDESPACHAR</span>`;
       } else if (isSearching && r.dispatch_status === "REJECTED_BY_DRIVER") {
-        statusBadgeHtml = `<span class="status-badge" style="background:#fee2e2; color:#991b1b; border:1px solid #fecaca;"><i class="fas fa-user-xmark"></i> RECUSADA: REDESPACHAR</span>`;
+        statusBadgeHtml = `<span class="status-badge" style="background:var(--red-soft); color:var(--red); border:1px solid var(--line);"><i class="fas fa-user-xmark"></i> RECUSADA: REDESPACHAR</span>`;
       } else if (isSearching && Date.parse(r.scheduled_for) > Date.now() + 600000) {
-        statusBadgeHtml = `<span class="status-badge" style="background:#eef2ff; color:#4338ca; border:1px solid #c7d2fe;"><i class="fas fa-calendar"></i> AGENDADA SEM MOTORISTA</span>`;
+        statusBadgeHtml = `<span class="status-badge" style="background:var(--blue-soft); color:var(--blue); border:1px solid #c7d2fe;"><i class="fas fa-calendar"></i> AGENDADA SEM MOTORISTA</span>`;
       } else if (isSearching) {
         statusBadgeHtml = `<span class="status-badge pending" style="animation: pulseBadge 1.8s infinite;"><i class="fas fa-spinner fa-spin"></i> EM BUSCA</span>`;
       } else if (isArrived) {
-        statusBadgeHtml = `<span class="status-badge" style="background:#fef3c7; color:#92400e; border:1px solid #fde68a;"><i class="fas fa-map-pin"></i> NO LOCAL DE EMBARQUE</span>`;
+        statusBadgeHtml = `<span class="status-badge" style="background:var(--amber-soft); color:var(--amber-ink); border:1px solid var(--line);"><i class="fas fa-map-pin"></i> NO LOCAL DE EMBARQUE</span>`;
       } else if (isScheduled && isAssigned) {
-        statusBadgeHtml = `<span class="status-badge" style="background:#eef2ff; color:#4338ca; border:1px solid #c7d2fe;"><i class="fas fa-calendar-check"></i> AGENDADA (${new Date(r.scheduled_for).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })})</span>`;
+        statusBadgeHtml = `<span class="status-badge" style="background:var(--blue-soft); color:var(--blue); border:1px solid #c7d2fe;"><i class="fas fa-calendar-check"></i> AGENDADA (${new Date(r.scheduled_for).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })})</span>`;
       } else if (isAssigned) {
-        statusBadgeHtml = `<span class="status-badge" style="background:#ecfdf5; color:#065f46; border:1px solid #a7f3d0;"><i class="fas fa-car-side"></i> ATRIBUÍDA</span>`;
+        statusBadgeHtml = `<span class="status-badge" style="background:var(--green-soft); color:var(--green); border:1px solid var(--line);"><i class="fas fa-car-side"></i> ATRIBUÍDA</span>`;
       } else if (isInProgress) {
         statusBadgeHtml = `<span class="status-badge approved"><i class="fas fa-location-arrow"></i> EM VIAGEM</span>`;
       } else {
@@ -6745,16 +6789,16 @@ function renderDispatchBoard() {
             <i class="fas fa-user-check"></i>
           </div>
           <div style="flex:1; min-width:0;">
-            <strong style="font-size:12.5px; color:#065f46; display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHTML(r.driver_name)}</strong>
-            <span style="font-size:11px; color:#047857;">${escapeHTML(r.driver_vehicle || "Veículo Homologado")}</span>
+            <strong style="font-size:12.5px; color:var(--green); display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHTML(r.driver_name)}</strong>
+            <span style="font-size:12px; color:var(--green);">${escapeHTML(r.driver_vehicle || "Veículo Homologado")}</span>
           </div>
-          <span style="font-size:10px; background:#dcfce7; color:#15803d; font-weight:800; padding:2px 6px; border-radius:4px; text-transform:uppercase;">${escapeHTML(r.dispatch_mode || "Manual")}</span>
+          <span style="font-size:12px; background:#dcfce7; color:var(--green); font-weight:800; padding:2px 6px; border-radius:4px; ">${escapeHTML(r.dispatch_mode || "Manual")}</span>
         </div>
       `
         : isTerminal ? "" : `
         <div class="driver-unassigned-box">
           <span><i class="fas fa-triangle-exclamation"></i> Nenhum motorista atribuído</span>
-          <button type="button" class="btn btn-primary btn-assign-trigger" data-ride-id="${r.id}" style="padding:4px 10px; font-size:11px; width:auto;">
+          <button type="button" class="btn btn-primary btn-assign-trigger" data-ride-id="${r.id}" style="padding:4px 10px; font-size:12px; width:auto;">
             <i class="fas fa-bolt"></i> Despachar
           </button>
         </div>
@@ -6765,10 +6809,10 @@ function renderDispatchBoard() {
           <div class="dispatch-card-header">
             <div>
               <span class="dispatch-code">${r.code}</span>
-              <div style="font-size:11px; color:var(--ink-soft); margin-top:2px;">
-                ${r.scheduled_for ? `<i class="fas fa-clock" style="color:#6366f1;"></i> Agendado para: <strong>${new Date(r.scheduled_for).toLocaleString("pt-BR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</strong>` : `Criada há ${getTimeAgoString(r.created_at)}`}
+              <div style="font-size:12px; color:var(--ink-soft); margin-top:2px;">
+                ${r.scheduled_for ? `<i class="fas fa-clock" style="color:var(--blue);"></i> Agendado para: <strong>${new Date(r.scheduled_for).toLocaleString("pt-BR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</strong>` : `Criada há ${getTimeAgoString(r.created_at)}`}
               </div>
-              ${r.service_category ? `<div style="font-size:11px; color:var(--ink-soft);">Categoria: ${{ POPULAR: "SR Pop", CONFORT: "SR Confort", EXECUTIVO: "SR Executivo" }[r.service_category] || escapeHTML(r.service_category)}</div>` : ""}
+              ${r.service_category ? `<div style="font-size:12px; color:var(--ink-soft);">Categoria: ${{ POPULAR: "SR Pop", CONFORT: "SR Confort", EXECUTIVO: "SR Executivo" }[r.service_category] || escapeHTML(r.service_category)}</div>` : ""}
               ${r.dispatch_notes ? `<div style="font-size:12px; margin-top:4px;"><strong>Observação:</strong> ${escapeHTML(r.dispatch_notes)}</div>` : ""}
             </div>
             ${statusBadgeHtml}
@@ -6777,23 +6821,23 @@ function renderDispatchBoard() {
           <div>
             <div style="display:flex; justify-content:space-between; align-items:center;">
               <strong style="font-size:13px; color:var(--ink);">${escapeHTML(r.passenger_name)}</strong>
-              <span style="font-size:11px; font-weight:700; color:var(--green);">${escapeHTML(r.company)}</span>
+              <span style="font-size:12px; font-weight:700; color:var(--green);">${escapeHTML(r.company)}</span>
             </div>
-            <span style="font-size:11px; color:var(--ink-soft);">${escapeHTML(r.passenger_phone || "Sem telefone cadastrado")}</span>
+            <span style="font-size:12px; color:var(--ink-soft);">${escapeHTML(r.passenger_phone || "Sem telefone cadastrado")}</span>
           </div>
 
           <div class="dispatch-route">
             <div class="route-point">
               <i class="fas fa-circle-dot route-dot-origin"></i>
               <div>
-                <strong style="font-size:11px; text-transform:uppercase; color:var(--ink-soft); display:block;">Embarque</strong>
+                <strong style="font-size:12px; color:var(--ink-soft); display:block;">Embarque</strong>
                 <span>${escapeHTML(r.pickup_address)}</span>
               </div>
             </div>
             <div class="route-point">
               <i class="fas fa-location-dot route-dot-dest"></i>
               <div>
-                <strong style="font-size:11px; text-transform:uppercase; color:var(--ink-soft); display:block;">Desembarque</strong>
+                <strong style="font-size:12px; color:var(--ink-soft); display:block;">Desembarque</strong>
                 <span>${escapeHTML(r.dropoff_address)}</span>
               </div>
             </div>
@@ -6802,7 +6846,7 @@ function renderDispatchBoard() {
           <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px; border-top:1px dashed var(--line); padding-top:8px;">
             <span>Tarifa: <strong style="color:var(--green);">R$ ${r.fare_amount.toFixed(2).replace(".", ",")}</strong></span>
             <span>Distância: <strong>${r.distance_km ? r.distance_km.toFixed(1) + " km" : "—"}</strong></span>
-            <span style="font-size:11px; background:var(--bg-soft); padding:2px 6px; border-radius:4px;">${escapeHTML(r.payment_method)}</span>
+            <span style="font-size:12px; background:var(--bg-soft); padding:2px 6px; border-radius:4px;">${escapeHTML(r.payment_method)}</span>
           </div>
 
           ${driverBox}
@@ -6811,20 +6855,20 @@ function renderDispatchBoard() {
             ${
               isSearching
                 ? `
-              <button type="button" class="btn btn-primary btn-assign-trigger" data-ride-id="${r.id}" style="flex:1; padding:7px 10px; font-size:11.5px; justify-content:center;">
+              <button type="button" class="btn btn-primary btn-assign-trigger" data-ride-id="${r.id}" style="flex:1; padding:7px 10px; font-size:12px; justify-content:center;">
                 <i class="fas fa-user-plus"></i> Selecionar Motorista
               </button>
-              <button type="button" class="btn btn-secondary btn-auto-assign-trigger" data-ride-id="${r.id}" title="Distribuição Automática por Proximidade" style="padding:7px 12px; font-size:11.5px;">
+              <button type="button" class="btn btn-secondary btn-auto-assign-trigger" data-ride-id="${r.id}" title="Distribuição Automática por Proximidade" style="padding:7px 12px; font-size:12px;">
                 <i class="fas fa-bolt" style="color:var(--amber);"></i> Auto
               </button>
             `
                 : isTerminal || isArrived || isInProgress ? "" : `
-              <button type="button" class="btn btn-secondary btn-reassign-trigger" data-ride-id="${r.id}" style="flex:1; padding:7px 10px; font-size:11.5px; justify-content:center;">
+              <button type="button" class="btn btn-secondary btn-reassign-trigger" data-ride-id="${r.id}" style="flex:1; padding:7px 10px; font-size:12px; justify-content:center;">
                 <i class="fas fa-arrows-rotate"></i> Reatribuir / Trocar
               </button>
             `
             }
-            <button type="button" class="btn btn-secondary btn-center-map" data-ride-id="${r.id}" title="Localizar no Mapa" style="padding:7px 12px; font-size:11.5px;">
+            <button type="button" class="btn btn-secondary btn-center-map" data-ride-id="${r.id}" title="Localizar no Mapa" style="padding:7px 12px; font-size:12px;">
               <i class="fas fa-crosshairs"></i>
             </button>
           </div>
@@ -6915,8 +6959,8 @@ function initOrUpdateDispatchMap() {
     const marker = L.marker([lat, lng], { icon: customIcon }).addTo(dispatchMap);
     marker.bindPopup(`
       <div style="font-family:'Manrope', sans-serif; font-size:12px; line-height:1.4;">
-        <strong style="color:#0f172a; font-size:13px;">${escapeHTML(driverName)}</strong>
-        <div style="color:#64748b; font-size:11px;">${escapeHTML(vehicleDesc)}</div>
+        <strong style="color:var(--ink); font-size:13px;">${escapeHTML(driverName)}</strong>
+        <div style="color:var(--ink-soft); font-size:12px;">${escapeHTML(vehicleDesc)}</div>
         <div style="margin-top:4px;">
           <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${isOnline ? "#10b981" : "#94a3b8"}; margin-right:4px;"></span>
           ${isOnline ? "Online e Disponível" : "Offline / Última posição"}
@@ -6944,11 +6988,11 @@ function initOrUpdateDispatchMap() {
       const marker = L.marker([pLat, pLng], { icon: pickupIcon }).addTo(dispatchMap);
       marker.bindPopup(`
         <div style="font-family:'Manrope', sans-serif; font-size:12px; line-height:1.4;">
-          <strong style="color:#b45309; font-size:13px;">Embarque: ${r.code}</strong>
-          <div style="font-weight:700; color:#0f172a;">${escapeHTML(r.passenger_name)}</div>
-          <div style="color:#64748b; font-size:11px;">${escapeHTML(r.pickup_address)}</div>
+          <strong style="color:var(--amber-ink); font-size:13px;">Embarque: ${r.code}</strong>
+          <div style="font-weight:700; color:var(--ink);">${escapeHTML(r.passenger_name)}</div>
+          <div style="color:var(--ink-soft); font-size:12px;">${escapeHTML(r.pickup_address)}</div>
           <div style="margin-top:6px;">
-            <button type="button" class="btn btn-primary" onclick="openDispatchAssignModal('${r.id}')" style="padding:4px 8px; font-size:11px;">Atribuir Motorista</button>
+            <button type="button" class="btn btn-primary" onclick="openDispatchAssignModal('${r.id}')" style="padding:4px 8px; font-size:12px;">Atribuir Motorista</button>
           </div>
         </div>
       `);
@@ -7029,18 +7073,18 @@ function openDispatchAssignModal(rideId, initialMode = "MANUAL") {
     summaryElem.innerHTML = `
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:8px;">
         <div>
-          <span style="color:var(--ink-soft); font-size:11px; text-transform:uppercase; display:block;">Passageiro / Empresa:</span>
+          <span style="color:var(--ink-soft); font-size:12px; display:block;">Passageiro / Empresa:</span>
           <strong>${escapeHTML(ride.passenger_name)}</strong> (${escapeHTML(ride.company)})
         </div>
         <div>
-          <span style="color:var(--ink-soft); font-size:11px; text-transform:uppercase; display:block;">Tarifa & Faturamento:</span>
+          <span style="color:var(--ink-soft); font-size:12px; display:block;">Tarifa & Faturamento:</span>
           <strong style="color:var(--green);">R$ ${ride.fare_amount.toFixed(2).replace(".", ",")}</strong> • ${escapeHTML(ride.payment_method)}
         </div>
       </div>
       <div>
-        <span style="color:var(--ink-soft); font-size:11px; text-transform:uppercase; display:block;">Trajeto da Viagem:</span>
-        <div><i class="fas fa-circle" style="color:#10b981; font-size:8px;"></i> <strong>Origem:</strong> ${escapeHTML(ride.pickup_address)}</div>
-        <div style="margin-top:2px;"><i class="fas fa-circle" style="color:#ef4444; font-size:8px;"></i> <strong>Destino:</strong> ${escapeHTML(ride.dropoff_address)}</div>
+        <span style="color:var(--ink-soft); font-size:12px; display:block;">Trajeto da Viagem:</span>
+        <div><i class="fas fa-circle" style="color:var(--green); font-size:12px;"></i> <strong>Origem:</strong> ${escapeHTML(ride.pickup_address)}</div>
+        <div style="margin-top:2px;"><i class="fas fa-circle" style="color:var(--red); font-size:12px;"></i> <strong>Destino:</strong> ${escapeHTML(ride.dropoff_address)}</div>
       </div>
     `;
   }
@@ -7210,19 +7254,19 @@ function renderDriversInDispatchModal(ride) {
           </span>
         `;
       } else {
-        distanceBadge = `<span style="font-size:10px; color:var(--muted);"><i class="fas fa-location-slash"></i> Sem coordenadas de GPS</span>`;
+        distanceBadge = `<span style="font-size:12px; color:var(--muted);"><i class="fas fa-location-slash"></i> Sem coordenadas de GPS</span>`;
       }
 
       let stalenessBadge = "";
       if (d.isStaleLocation) {
         stalenessBadge = `<span class="staleness-alert"><i class="fas fa-triangle-exclamation"></i> GPS desatualizado (${d.lastUpdatedText})</span>`;
       } else if (d.computedDistance != null) {
-        stalenessBadge = `<span style="font-size:10px; color:#15803d;"><i class="fas fa-check-circle"></i> ${d.lastUpdatedText}</span>`;
+        stalenessBadge = `<span style="font-size:12px; color:var(--green);"><i class="fas fa-check-circle"></i> ${d.lastUpdatedText}</span>`;
       }
 
       let conflictAlert = "";
       if (d.hasScheduleConflict) {
-        conflictAlert = `<div style="color:#b91c1c; font-size:10.5px; font-weight:700; margin-top:4px;"><i class="fas fa-circle-exclamation"></i> Atenção: Motorista possui outra corrida agendada neste horário!</div>`;
+        conflictAlert = `<div style="color:var(--red); font-size:12px; font-weight:700; margin-top:4px;"><i class="fas fa-circle-exclamation"></i> Atenção: Motorista possui outra corrida agendada neste horário!</div>`;
       }
 
       return `
@@ -7235,11 +7279,11 @@ function renderDriversInDispatchModal(ride) {
             <div>
               <div style="display:flex; align-items:center; gap:6px;">
                 <strong style="font-size:12.5px; color:var(--ink);">${escapeHTML(driverName)}</strong>
-                <span style="font-size:9.5px; font-weight:800; padding:1px 5px; border-radius:4px; background:${d.isOnline ? "#dcfce7" : "#f1f5f9"}; color:${d.isOnline ? "#15803d" : "#64748b"};">
+                <span style="font-size:12px; font-weight:800; padding:1px 5px; border-radius:4px; background:${d.isOnline ? "#dcfce7" : "#f1f5f9"}; color:${d.isOnline ? "#15803d" : "#64748b"};">
                   ${d.isOnline ? "● ONLINE" : "○ OFFLINE"}
                 </span>
               </div>
-              <span style="font-size:11px; color:var(--ink-soft); display:block;">${escapeHTML(vehicleDesc)} • ${category}</span>
+              <span style="font-size:12px; color:var(--ink-soft); display:block;">${escapeHTML(vehicleDesc)} • ${category}</span>
               <div style="display:flex; gap:8px; align-items:center; margin-top:2px;">
                 ${distanceBadge}
                 ${stalenessBadge}
@@ -7247,7 +7291,7 @@ function renderDriversInDispatchModal(ride) {
               ${conflictAlert}
             </div>
           </div>
-          <button type="button" class="btn btn-secondary btn-choose-driver" data-driver-id="${d.id}" style="padding:4px 10px; font-size:11px; width:auto;">
+          <button type="button" class="btn btn-secondary btn-choose-driver" data-driver-id="${d.id}" style="padding:4px 10px; font-size:12px; width:auto;">
             ${isSelected ? '<i class="fas fa-check"></i> Escolhido' : "Selecionar"}
           </button>
         </div>
@@ -7775,13 +7819,13 @@ function renderAdminUsers() {
 
       const driverBadge = a.is_driver
         ? `<span class="admin-role-badge driver-admin"><i class="fas fa-car"></i> Motorista + Admin (${escapeHtml(a.driver_status || "Ativo")})</span>`
-        : `<span style="font-size:11px; color:var(--ink-soft);">Administrador Dedicado</span>`;
+        : `<span style="font-size:12px; color:var(--ink-soft);">Administrador Dedicado</span>`;
 
       const statusBadge = isActive
         ? '<span class="status-badge approved">Ativo</span>'
         : '<span class="status-badge rejected">Inativo</span>';
 
-      let actionsHtml = '<span style="font-size:11px; color:var(--ink-soft);">Somente Master</span>';
+      let actionsHtml = '<span style="font-size:12px; color:var(--ink-soft);">Somente Master</span>';
       if (isCallerMaster) {
         if (!isActive) {
           actionsHtml = `
@@ -7823,8 +7867,8 @@ function renderAdminUsers() {
           <td>${driverBadge}</td>
           <td>${statusBadge}</td>
           <td>
-            <div style="font-size:11.5px;">${escapeHtml(a.granted_by_email || "Bootstrap / Sistema")}</div>
-            <small style="color:var(--ink-soft); font-size:10px;">${grantedAt}</small>
+            <div style="font-size:12px;">${escapeHtml(a.granted_by_email || "Bootstrap / Sistema")}</div>
+            <small style="color:var(--ink-soft); font-size:12px;">${grantedAt}</small>
           </td>
           <td>${actionsHtml}</td>
         </tr>
@@ -7897,7 +7941,7 @@ function renderAdminCandidates() {
         <div class="admin-candidate-card">
           <div>
             <strong>${escapeHtml(c.nome || c.email)}</strong>
-            <div style="font-size:11.5px; color:var(--ink-soft);">${escapeHtml(c.email)}</div>
+            <div style="font-size:12px; color:var(--ink-soft);">${escapeHtml(c.email)}</div>
             <div style="margin-top:4px; display:flex; gap:6px; flex-wrap:wrap;">
               <span class="tag-dept">${escapeHtml(badgeText)}</span>
               ${isDriver ? `<span class="admin-role-badge driver-admin"><i class="fas fa-car"></i> Motorista (${escapeHtml(c.driver_status || "Ativo")})</span>` : ""}
@@ -7987,11 +8031,11 @@ function renderAdminAuditLogs() {
 
       return `
         <tr>
-          <td style="font-size:11.5px; white-space:nowrap;">${dt}</td>
+          <td style="font-size:12px; white-space:nowrap;">${dt}</td>
           <td>${actionBadge}</td>
           <td style="font-size:12px;">${escapeHtml(log.target_email || log.target_user_id || "—")}</td>
           <td style="font-size:12px;">${escapeHtml(log.performed_by_email || log.performed_by || "Sistema")}</td>
-          <td style="font-size:11.5px; color:var(--ink-soft);">${escapeHtml(detailSummary)}</td>
+          <td style="font-size:12px; color:var(--ink-soft);">${escapeHtml(detailSummary)}</td>
         </tr>
       `;
     })
