@@ -1475,6 +1475,9 @@ const RIDE_STATUS_LABELS = {
   SEARCHING: "Buscando", ACCEPTED: "Aceita", ARRIVED: "No embarque", IN_PROGRESS: "Em viagem", COMPLETED: "Concluída", CANCELLED: "Cancelada",
 };
 
+// Pix convencional: pago à chave da SR e confirmado pelo motorista ao concluir a corrida.
+const MANUAL_PIX_LABELS = { pending: "Aguardando pagamento", manual: "Confirmado pelo motorista", none: "Sem confirmação registrada" };
+
 async function loadPixPayments() {
   const body = document.getElementById("payments-rows");
   if (!body || !supabaseClient) return;
@@ -1497,11 +1500,25 @@ async function loadPixPayments() {
     return;
   }
   const { settings, rows } = pay.data;
+  const money = (v) => (v == null ? "—" : Number(v).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }));
+  const manual = pay.data.manual || [];
+  document.getElementById("manual-pix-rows").innerHTML = manual.length
+    ? manual.map((r) => `<tr>
+        <td>${when(r.created_at)}</td>
+        <td>${escapeHtml(r.passenger_name || "—")}</td>
+        <td>${escapeHtml(r.driver_name || "—")}</td>
+        <td><strong>${money(r.amount)}</strong></td>
+        <td>${MANUAL_PIX_LABELS[r.state] || escapeHtml(r.state || "—")}${r.confirmed_at ? `<br><small>${when(r.confirmed_at)}</small>` : ""}</td>
+        <td>${RIDE_STATUS_LABELS[r.ride_status] || escapeHtml(r.ride_status || "—")}</td>
+        <td>${money(r.commission)}</td>
+        <td>${money(r.net)}</td>
+      </tr>`).join("")
+    : '<tr><td colspan="8">Nenhuma corrida paga com Pix até agora.</td></tr>';
   mode.innerHTML = settings?.enabled
     ? settings.mode === "live"
-      ? "<strong>Pix pelo app ativo.</strong> Cobranças reais."
-      : `<strong>Pix pelo app em teste</strong>, liberado para ${Number(settings.pilot) || 0} conta(s). Nenhuma cobrança real.`
-    : "<strong>Pix pelo app desligado.</strong> Os passageiros continuam pagando o Pix direto ao motorista. Ele passa a valer depois da configuração no painel do Mercado Pago.";
+      ? "<strong>Cobrança automática ativa.</strong> O Mercado Pago confirma os pagamentos feitos pelo app."
+      : `<strong>Cobrança automática em teste</strong>, liberado para ${Number(settings.pilot) || 0} conta(s). Nenhuma cobrança real.`
+    : "<strong>Cobrança automática desligada.</strong> Falta configurar o Mercado Pago. O Pix pela chave da SR funciona normalmente.";
 
   const review = rows.filter((r) => r.attention || r.status === "divergent").length;
   const badge = document.getElementById("nav-payments-count");
@@ -1526,7 +1543,7 @@ async function loadPixPayments() {
             refundable ? `<button type="button" class="btn btn-secondary" data-refund="${escapeHtml(r.id)}">Reembolsar</button>` : ""}</td>
         </tr>`;
       }).join("")
-    : '<tr><td colspan="7">Nenhuma cobrança pelo aplicativo até agora.</td></tr>';
+    : '<tr><td colspan="7">Nenhuma cobrança automática até agora.</td></tr>';
 }
 
 async function refundPixPayment(id) {
@@ -5202,7 +5219,7 @@ async function loadCorridasReports() {
         Math.round(Number(settlement.commission) * 100) === feeCents && Math.round(Number(settlement.net) * 100) === grossCents - feeCents &&
         Math.round(Number(credit.amount) * 100) === grossCents - feeCents &&
         credit.driver_id === r.driver_id && credit.source === (settlement.final_method === 'pix' ? 'pix_v17' : 'voucher_v17') &&
-        settlement.confirmation === (settlement.final_method === 'pix' ? 'manual_driver' : 'verbal_driver') &&
+        (settlement.final_method === 'pix' ? ['manual_driver', 'provider_mp'] : ['verbal_driver']).includes(settlement.confirmation) &&
         (settlement.final_method === 'pix' || (settlement.final_method === 'voucher' && ['voucher','voucher corporativo'].includes(String(r.payment_method || '').trim().toLowerCase()))));
 
       return {

@@ -459,7 +459,7 @@
     try {
       const { data: posts, error } = await supabase
         .from("posts")
-        .select("*")
+        .select("id,type,title,content,created_at")
         .order("created_at", { ascending: false });
 
       if (error) throw error;

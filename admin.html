@@ -516,16 +516,25 @@
                     <div class="page-heading">
                         <div>
                             <span class="eyebrow">Financeiro</span>
-                            <h2>Pagamentos Pix pelo aplicativo</h2>
-                            <p>Cobranças confirmadas pelo Mercado Pago. O Pix pago direto ao motorista fica em Relatórios de Corridas.</p>
+                            <h2>Pagamentos Pix</h2>
+                            <p>Pix pela chave da SR, confirmado pelo motorista, e cobrança automática pelo Mercado Pago.</p>
                         </div>
                         <button type="button" class="btn btn-secondary" id="btn-refresh-payments"><i class="fas fa-rotate"></i> Atualizar</button>
                     </div>
                     <section class="panel" style="padding:18px;">
-                        <p id="payments-mode" role="status">Carregando...</p>
+                        <p><strong>Pix pela chave da SR ativo.</strong> CNPJ 52.967.828/0001-17, pago em qualquer banco. O motorista confere o comprovante e confirma ao concluir a corrida.</p>
+                        <p id="payments-mode" role="status" style="margin-top:8px;">Carregando...</p>
                         <p id="ops-health" role="status" style="margin-top:8px;"></p>
                     </section>
                     <section class="panel" style="overflow-x:auto;">
+                        <h3 style="padding:14px 18px 6px;">Pix pela chave da SR</h3>
+                        <table class="approval-table" style="min-width:900px;">
+                            <thead><tr><th>Data</th><th>Passageiro</th><th>Motorista</th><th>Valor</th><th>Pagamento</th><th>Corrida</th><th>Comissão SR</th><th>Repasse</th></tr></thead>
+                            <tbody id="manual-pix-rows"></tbody>
+                        </table>
+                    </section>
+                    <section class="panel" style="overflow-x:auto;">
+                        <h3 style="padding:14px 18px 6px;">Cobrança automática (Mercado Pago)</h3>
                         <table class="approval-table" style="min-width:900px;">
                             <thead><tr><th>Data</th><th>Passageiro</th><th>Motorista</th><th>Valor</th><th>Situação</th><th>Corrida</th><th>Ações</th></tr></thead>
                             <tbody id="payments-rows"></tbody>
@@ -1790,7 +1799,7 @@
     <!-- Leaflet Map JS (Livre e sem chaves de API pagas) -->
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
     <!-- Script exclusivo do admin -->
-    <script src="admin-script.js?v=geo0612b"></script>
+    <script src="admin-script.js?v=pix0613"></script>
 </body>
 
 </html>
